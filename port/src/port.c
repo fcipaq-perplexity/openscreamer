@@ -298,6 +298,17 @@ static int mem_close(void *c)
     return 0;
 }
 
+#ifdef OS_ESP32
+/* (the same three as picolibc's funopen wants them: the seek gives back the new place) */
+static int mem_read_fun(void *c, char *out, int n) { return (int)mem_read(c, out, (size_t)n); }
+static __off_t mem_seek_fun(void *c, __off_t off, int whence)
+{
+    _off_t pos = (_off_t)off;
+    return mem_seek(c, &pos, whence) ? (__off_t)-1 : (__off_t)pos;
+}
+static int mem_close_fun(void *c) { return mem_close(c); }
+#endif
+
 #endif
 
 /* "<CONTAINER>/<FILE>" out of the game's containers, as a stream to read; NULL if it is not there */
@@ -358,8 +369,15 @@ static FILE *packed_open(const char *rel)
         membuf *m = malloc(sizeof *m);
         if (!m) { free(buf); return NULL; }
         m->bytes = buf; m->len = real; m->at = 0;
+#ifdef OS_ESP32
+        /* ESP32-P4: picolibc's own funopen -- ESP-IDF 6.0's fopencookie on top of it hands back the
+           seek function's 0 ("done") as the new place, so every ftell after a seek said 0 and every
+           file measured that way read as empty (no track, no palette: a black picture) */
+        FILE *f = funopen(m, mem_read_fun, NULL, mem_seek_fun, mem_close_fun);
+#else
         static const cookie_io_functions_t io = { mem_read, NULL, mem_seek, mem_close };
         FILE *f = fopencookie(m, "rb", io);
+#endif
 #ifdef OS_ESP32
         if (!f) fprintf(stderr, "openscreamer: no stream for %s (%s)\n", rel, strerror(errno));
 #endif
