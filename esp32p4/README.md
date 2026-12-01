@@ -46,6 +46,13 @@ containers are read as they are. Settings, records, the championship and replays
 game is missing, or the game's start-up check fails, the "insert SD card" picture is shown
 for 5 seconds and the device switches off.
 
+**Boot:** the screen turns white as soon as the panel is up and stays white while the game
+loads, until its first picture.
+
+**Switches without a new build:** `/sdcard/openscreamer/env.txt`, one `NAME=VALUE` a line
+(`#` starts a comment), read at every start: the port's environment switches, e.g.
+`OS_NOMUSIC=1` (no FM music), `OS_NOSOUND=1`, `OS_FRAMELOG=1`.
+
 ## Controls
 
 **Pico Held 2:** the buttons and stick are a game controller to the game (`controls.c`'s
@@ -93,7 +100,11 @@ is used. Axes / inversion: menuconfig "Pico Held 2 board".
 - **Screamer 2's 8 MB block** is taken when a part first needs it (`s2_mem_ready`), not kept
   for good: the port's zeroed statics are 12.6 MB of the 32 MB PSRAM.
 - **Sound:** `SDL_OpenAudio`'s callback runs in a task on core 1 (44.1 kHz stereo blocks of
-  1024 frames) into `board_audio_write`; the FM music is Nuked OPL3, in software.
+  1024 frames) into `board_audio_write`; the FM music is Nuked OPL3, in software. Every 10 s
+  the log says what share of the core the mixing takes (`sound: mixing takes N %`).
+- **Core 1's priorities:** battery 8, presenter 6, TinyUSB / console / buttons 5, sound and the
+  triangle helper 4 (they take turns): the picture and the USB console never wait for the
+  sound.
 - **Threads:** the race's second triangle-filling thread runs on core 1 (menuconfig
   "Second core helps filling triangles").
 - **exit()** is wrapped (`main/os_exit.c`): quitting switches the device off; missing game

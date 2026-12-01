@@ -64,6 +64,36 @@ static void on_game_end(int code)
 #endif
 }
 
+/* The port's switches (OS_FRAMELOG, OS_NOMUSIC, ...) from <home>/env.txt on the SD
+ * card, one NAME=VALUE a line ('#' starts a comment): tried without a new build. */
+static void set_env_file(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) {
+        return;
+    }
+    char line[160];
+    while (fgets(line, sizeof line, f)) {
+        char *e = line + strcspn(line, "#\r\n");
+        *e = 0;
+        while (e > line && (e[-1] == ' ' || e[-1] == '\t')) {
+            *--e = 0;
+        }
+        char *s = line;
+        while (*s == ' ' || *s == '\t') {
+            s++;
+        }
+        char *eq = strchr(s, '=');
+        if (!eq || eq == s) {
+            continue;
+        }
+        *eq = 0;
+        setenv(s, eq + 1, 1);
+        ESP_LOGI(TAG, "%s: %s=%s", path, s, eq + 1);
+    }
+    fclose(f);
+}
+
 /* "NAME=VALUE;NAME=VALUE" from menuconfig into the environment: the port's
  * switches (OS_FRAMELOG, OS_NOSOUND, ...) */
 static void set_env_list(const char *list)
@@ -159,6 +189,9 @@ static void game_start(const board_display_t *disp)
     setenv("OS_ONETHREAD", "1", 1); /* triangles filled by the game's core alone */
 #endif
     set_env_list(CONFIG_OS_ENV);
+    char env_file[128];
+    snprintf(env_file, sizeof env_file, "%s/env.txt", s_home_dir);
+    set_env_file(env_file);
     game_end_set_hook(on_game_end);
 
     esp_pthread_cfg_t pcfg = esp_pthread_get_default_config();
@@ -185,11 +218,9 @@ void app_main(void)
     crash_report();
     board_display_t disp;
     ESP_ERROR_CHECK(board_display_init(&disp));
-    const uint16_t *logo;
-    uint32_t logo_w, logo_h;
-    if (board_boot_logo(&logo, &logo_w, &logo_h)) {
-        screen_show_image(&disp, logo, logo_w, logo_h, 0x0000); /* until the game presents */
-    }
+    /* a white screen as soon as the panel is up: the game is loading; it stays until the game's
+       first picture (the presenter leaves the panel as it is until then) */
+    screen_show_image(&disp, NULL, 0, 0, 0xFFFF);
 #if CONFIG_OS_PROFILER
     pc_sampler_start(0, 1, 5);
 #endif

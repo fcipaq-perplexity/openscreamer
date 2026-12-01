@@ -132,7 +132,8 @@ SDL_Thread *SDL_CreateThread(SDL_ThreadFunction fn, const char *name, void *data
     t->fn = fn;
     t->data = data;
     t->done = xSemaphoreCreateBinary();
-    /* below the presenter (6) and the sound (7) on the same core */
+    /* below the presenter (6) and USB / buttons / console (5); the same as the sound (4): the two
+       take turns rather than one starving the other */
     if (!t->done || xTaskCreatePinnedToCore(thread_main, name ? name : "sdl_thread", 16384, t, 4, &t->task,
                                             s_cfg.thread_core) != pdPASS) {
         if (t->done) {
@@ -894,8 +895,25 @@ static void audio_task(void *arg)
         }
         const int len = (int)s_audio.spec.size;
         memset(s_audio.buf, 0, (size_t)len);
+        const int64_t t0 = esp_timer_get_time();
         s_audio.spec.callback(s_audio.spec.userdata, s_audio.buf, len);
         xSemaphoreGiveRecursive(s_audio.lock);
+        {
+            /* what the mixing costs: its time against the time the sound it made lasts */
+            static int64_t busy_us, sound_us, since;
+            const int64_t now = esp_timer_get_time();
+            busy_us += now - t0;
+            sound_us += (int64_t)(len / 4) * 1000000 / s_audio.device_rate;
+            if (!since) {
+                since = now;
+            } else if (now - since >= 10000000) {
+                ESP_LOGI(TAG, "sound: mixing takes %d %% of core %d (%lld ms of sound in %lld ms)",
+                         (int)(busy_us * 100 / (sound_us ? sound_us : 1)), s_cfg.thread_core, sound_us / 1000,
+                         (now - since) / 1000);
+                busy_us = sound_us = 0;
+                since = now;
+            }
+        }
         int16_t *smp = (int16_t *)s_audio.buf;
         const int n = len / 2;
         if (s_cfg.volume_pct != 100) {
@@ -956,7 +974,7 @@ int SDL_OpenAudio(SDL_AudioSpec *want, SDL_AudioSpec *have)
     s_audio.open = true;
     xSemaphoreGiveRecursive(s_audio.lock);
     if (!s_audio.task &&
-        xTaskCreatePinnedToCore(audio_task, "sdl_audio", 8192, NULL, 7, &s_audio.task, s_cfg.thread_core) != pdPASS) {
+        xTaskCreatePinnedToCore(audio_task, "sdl_audio", 8192, NULL, 4, &s_audio.task, s_cfg.thread_core) != pdPASS) {
         s_audio.open = false;
         s_error = "no sound task";
         return -1;

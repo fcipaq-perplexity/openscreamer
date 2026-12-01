@@ -452,7 +452,11 @@ esp_err_t fbp_init(const fbp_config_t *cfg)
     if (cfg->src_w && cfg->src_h) {
         ESP_RETURN_ON_ERROR(configure_source(cfg->src_w, cfg->src_h), TAG, "source");
     } else {
-        clear_frame_buffers();
+        /* what is on the panel stays (a boot screen) until the first source is set */
+        for (int i = 0; i < 2; i++) {
+            s_ov_buf[i].on = false;
+            s_ov_buf[i].gen = (uint32_t)-1;
+        }
     }
 
     xSemaphoreGive(s.src_free);

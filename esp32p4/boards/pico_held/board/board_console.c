@@ -190,7 +190,8 @@ esp_err_t board_console_init(void)
     const tinyusb_config_cdcacm_t acm = { .cdc_port = TINYUSB_CDC_ACM_0 };
     ESP_RETURN_ON_ERROR(tinyusb_cdcacm_init(&acm), TAG, "CDC-ACM");
 
-    BaseType_t ok = xTaskCreatePinnedToCore(console_task, "console", 3072, NULL, 3, &s_task, 1);
+    /* 5: as TinyUSB's own task, above the game's sound and helper thread on this core */
+    BaseType_t ok = xTaskCreatePinnedToCore(console_task, "console", 3072, NULL, 5, &s_task, 1);
     ESP_RETURN_ON_FALSE(ok == pdPASS, ESP_ERR_NO_MEM, TAG, "task");
     return ESP_OK;
 }
