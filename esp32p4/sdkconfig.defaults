@@ -16,7 +16,9 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_SPEED_200M=y
 CONFIG_SPIRAM_USE_MALLOC=y
-CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
+# Only small allocations (< 512 bytes) from internal RAM first: the game makes many
+# small ones, and internal RAM is needed for DMA buffers, stacks and the presenter.
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=512
 
 # Larger L2 cache with 128-byte lines: better PSRAM throughput for frame buffer work
 # (as in Espressif's P4 display examples). Costs 128 KB more internal RAM than the default.

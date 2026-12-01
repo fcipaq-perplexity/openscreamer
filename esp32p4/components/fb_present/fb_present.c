@@ -42,7 +42,10 @@ static struct {
 
     ppa_client_handle_t ppa;
     uint16_t *staging;      /* FBP_MODE_PPA_SCALE: RGB565 src_w x src_h in PSRAM */
-    uint16_t *strip[NUM_STRIP_BUFS];         /* FBP_MODE_PPA_STRIPS: internal RAM */
+    uint16_t *strip[NUM_STRIP_BUFS];         /* FBP_MODE_PPA_STRIPS: internal RAM; kept (and only
+                                                grown) across source changes: internal RAM is
+                                                scarce once the application runs */
+    size_t strip_size;                       /* bytes of each strip buffer */
     SemaphoreHandle_t strip_free[NUM_STRIP_BUFS];
 
     uint16_t lut[256];
@@ -257,10 +260,30 @@ static void free_source_buffers(void)
 {
     heap_caps_free(s.staging);
     s.staging = NULL;
+}
+
+/* Strip buffers of at least sz bytes each (kept from before when they are big enough). */
+static bool strips_reserve(size_t sz)
+{
+    if (s.strip[0] && s.strip_size >= sz) {
+        return true;
+    }
+    uint16_t *b[NUM_STRIP_BUFS] = {0};
+    for (int i = 0; i < NUM_STRIP_BUFS; i++) {
+        b[i] = heap_caps_aligned_calloc(64, 1, sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+        if (!b[i]) {
+            for (int k = 0; k < i; k++) {
+                heap_caps_free(b[k]);
+            }
+            return false;
+        }
+    }
     for (int i = 0; i < NUM_STRIP_BUFS; i++) {
         heap_caps_free(s.strip[i]);
-        s.strip[i] = NULL;
+        s.strip[i] = b[i];
     }
+    s.strip_size = sz;
+    return true;
 }
 
 static void clear_frame_buffers(void)
@@ -336,14 +359,13 @@ static esp_err_t configure_source(uint32_t w, uint32_t h)
             uint32_t sw = swap ? h : w;
             s.strip_rows = sw > 800 ? STRIP_ROWS_MAX / 2 : STRIP_ROWS_MAX;
             size_t sz = sw * s.strip_rows * sizeof(uint16_t);
-            for (int i = 0; i < NUM_STRIP_BUFS; i++) {
-                s.strip[i] = heap_caps_aligned_calloc(64, 1, sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
-                if (!s.strip[i]) {
-                    free_source_buffers();
-                    ESP_RETURN_ON_FALSE(false, ESP_ERR_NO_MEM, TAG, "strip buffers (%u bytes each)", (unsigned)sz);
-                }
+            if (!strips_reserve(sz)) {
+                /* no internal RAM for strips this wide: the whole frame through PSRAM instead */
+                ESP_LOGW(TAG, "no internal RAM for %u-byte strips: full-frame scaling via PSRAM", (unsigned)sz);
+                mode = FBP_MODE_PPA_SCALE;
             }
-        } else {
+        }
+        if (mode != FBP_MODE_PPA_STRIPS) {
             /* 128 = largest P4 cache line; keeps the PPA's input write-back tight. */
             s.staging = heap_caps_aligned_calloc(128, 1, w * h * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
             ESP_RETURN_ON_FALSE(s.staging, ESP_ERR_NO_MEM, TAG, "staging buffer");
@@ -421,6 +443,12 @@ esp_err_t fbp_init(const fbp_config_t *cfg)
         }
     }
 
+    if (s.ppa && cfg->mode == FBP_MODE_PPA_STRIPS && cfg->strip_reserve_w) {
+        /* taken now, while internal RAM is still free */
+        if (!strips_reserve((size_t)cfg->strip_reserve_w * STRIP_ROWS_MAX * sizeof(uint16_t))) {
+            ESP_LOGW(TAG, "could not reserve strip buffers for %u-pixel strips", (unsigned)cfg->strip_reserve_w);
+        }
+    }
     if (cfg->src_w && cfg->src_h) {
         ESP_RETURN_ON_ERROR(configure_source(cfg->src_w, cfg->src_h), TAG, "source");
     } else {

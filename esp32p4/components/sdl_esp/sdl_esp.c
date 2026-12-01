@@ -823,11 +823,18 @@ void SDL_ESP_ShowIndexed(const Uint8 *pixels, const Uint32 *palette, int width, 
     if ((uint32_t)width != s_frame_w || (uint32_t)rows != s_frame_h) {
         /* every picture is shown 4:3, whatever its rows (200, 240, 400) */
         const float aspect = 0.75f * (float)width / (float)rows;
+        static int failed_w, failed_h;
+        if (width == failed_w && rows == failed_h) {
+            return; /* (said once already) */
+        }
         esp_err_t err = fbp_set_source_aspect((uint32_t)width, (uint32_t)rows, aspect);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "picture %dx%d cannot be shown (%s)", width, rows, esp_err_to_name(err));
+            failed_w = width;
+            failed_h = rows;
             return;
         }
+        failed_w = failed_h = 0;
         uint32_t ox, oy, ow, oh;
         fbp_get_output_rect(&ox, &oy, &ow, &oh);
         ESP_LOGI(TAG, "picture %dx%d shown as %ux%u at %u,%u", width, rows, (unsigned)ow, (unsigned)oh,
@@ -1011,6 +1018,7 @@ esp_err_t sdl_esp_init(const sdl_esp_config_t *cfg)
         .rotation_cw = cfg->rotation_cw,
         .core = cfg->present_core,
         .priority = 6,
+        .strip_reserve_w = 320, /* (taken now: internal RAM is scarce once the game runs) */
     };
     esp_err_t err = fbp_init(&fc);
     if (err != ESP_OK) {

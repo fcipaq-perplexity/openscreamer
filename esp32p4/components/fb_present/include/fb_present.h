@@ -50,6 +50,9 @@ typedef struct {
                                      (panel mounted rotated). Done by the CPU; the PPA only scales.
                                      Source and output geometry are in the rotated ("logical")
                                      orientation: a 90/270 rotation swaps panel_w and panel_h. */
+    uint32_t strip_reserve_w;     /* PPA strips: take the strip buffers at init for strips this
+                                     wide (the source's width, or its height when rotated 90/270);
+                                     0 = when the first source comes */
     int core;                     /* core for the presenter task (0/1), -1 = no affinity */
     int priority;                 /* presenter task priority */
 } fbp_config_t;
