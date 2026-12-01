@@ -9,6 +9,7 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_mipi_dsi.h"
 #include "driver/ppa.h"
+#include "esp_async_memcpy.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -270,7 +271,7 @@ static bool strips_reserve(size_t sz)
     }
     uint16_t *b[NUM_STRIP_BUFS] = {0};
     for (int i = 0; i < NUM_STRIP_BUFS; i++) {
-        b[i] = heap_caps_aligned_calloc(64, 1, sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+        b[i] = heap_caps_aligned_calloc(128, 1, sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA); /* (128: the cache line, for DMA) */
         if (!b[i]) {
             for (int k = 0; k < i; k++) {
                 heap_caps_free(b[k]);
@@ -331,6 +332,97 @@ static void cpu_scale_tables(void)
         default:  s_col_off[i] = src_x_at(px); break;                 /* lx = px */
         }
     }
+}
+
+/* One panel row's output pixels (pw of them) from source row/column offset `off`. */
+static inline void cpu_scale_row(const uint8_t *pixels, uint32_t i, uint16_t *d, uint32_t pw)
+{
+    const uint16_t *lut = s.lut;
+    const uint8_t *src = pixels + s_row_off[i];
+    uint32_t k = 0;
+    for (; k + 4 <= pw; k += 4) {
+        d[k] = lut[src[s_col_off[k]]];
+        d[k + 1] = lut[src[s_col_off[k + 1]]];
+        d[k + 2] = lut[src[s_col_off[k + 2]]];
+        d[k + 3] = lut[src[s_col_off[k + 3]]];
+    }
+    for (; k < pw; k++) {
+        d[k] = lut[src[s_col_off[k]]];
+    }
+}
+
+/* DMA copies of whole panel rows from internal RAM into the frame buffer: the CPU
+ * writes the frame into fast internal strips, the DMA moves them to PSRAM while
+ * the next strip is made (written straight into PSRAM by the CPU, a picture took
+ * 17 ms on the handheld: every write first fetched its cache line). */
+#define DMA_STRIP_ROWS 16
+static void wait_strip(int b);
+static async_memcpy_handle_t s_mcp;
+static bool s_dma_ok; /* the strips and the geometry allow it (cpu_scale_tables) */
+
+static bool IRAM_ATTR on_copy_done(async_memcpy_handle_t mcp, async_memcpy_event_t *event, void *arg)
+{
+    BaseType_t woken = pdFALSE;
+    xSemaphoreGiveFromISR(s.strip_free[(uintptr_t)arg], &woken);
+    return woken == pdTRUE;
+}
+
+static void cpu_scale_dma_check(void)
+{
+    const size_t row_bytes = (size_t)s.cfg.panel_w * sizeof(uint16_t);
+    const size_t strip_bytes = row_bytes * DMA_STRIP_ROWS;
+    s_dma_ok = s_mcp && s.strip_free[0] && s.strip_free[1] && s_cpu_ph % 8 == 0 &&
+               ((size_t)s_cpu_py0 * row_bytes) % 128 == 0 && (row_bytes * 8) % 128 == 0 &&
+               ((uintptr_t)s.fb[0] % 128) == 0 && ((uintptr_t)s.fb[1] % 128) == 0 && strips_reserve(strip_bytes);
+    if (s_dma_ok) {
+        /* the strips' rows outside the picture stay black: cleared once here */
+        for (int i = 0; i < NUM_STRIP_BUFS; i++) {
+            memset(s.strip[i], 0, strip_bytes);
+        }
+    }
+    ESP_LOGI(TAG, "CPU scaling %s", s_dma_ok ? "through internal strips + DMA" : "straight into the frame buffer");
+}
+
+static esp_err_t present_cpu_scale_dma(const fbp_frame_t *f, uint16_t *back, uint64_t *wait_us)
+{
+    const uint32_t W = s.cfg.panel_w;
+    const uint32_t pw = s_cpu_pw < CPU_TAB_MAX ? s_cpu_pw : CPU_TAB_MAX;
+    const uint32_t ph = s_cpu_ph < CPU_TAB_MAX ? s_cpu_ph : CPU_TAB_MAX;
+    /* no dirty cache lines of the frame buffer may be written back over the DMA's rows later */
+    esp_cache_msync(back + (size_t)s_cpu_py0 * W, (size_t)ph * W * sizeof(uint16_t),
+                    ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+    int b = 0;
+    for (uint32_t y = 0; y < ph; y += DMA_STRIP_ROWS, b ^= 1) {
+        const uint32_t rows = ph - y < DMA_STRIP_ROWS ? ph - y : DMA_STRIP_ROWS;
+        int64_t t0 = esp_timer_get_time();
+        wait_strip(b);
+        *wait_us += esp_timer_get_time() - t0;
+        uint16_t *strip = s.strip[b];
+        for (uint32_t r = 0; r < rows; r++) {
+            cpu_scale_row(f->pixels, y + r, strip + (size_t)r * W + s_cpu_px0, pw);
+        }
+        if (y + rows >= ph) {
+            xSemaphoreGive(s.src_free); /* the source is no longer read */
+        }
+        esp_err_t err = esp_async_memcpy(s_mcp, back + (size_t)(s_cpu_py0 + y) * W, strip,
+                                         (size_t)rows * W * sizeof(uint16_t), on_copy_done, (void *)(uintptr_t)b);
+        if (err != ESP_OK) {
+            xSemaphoreGive(s.strip_free[b]);
+            ESP_LOGE(TAG, "DMA copy: %s; CPU scaling straight into the frame buffer from now on",
+                     esp_err_to_name(err));
+            s_dma_ok = false;
+            return err;
+        }
+    }
+    int64_t t0 = esp_timer_get_time();
+    for (int i = 0; i < NUM_STRIP_BUFS; i++) {
+        wait_strip(i);
+    }
+    for (int i = 0; i < NUM_STRIP_BUFS; i++) {
+        xSemaphoreGive(s.strip_free[i]);
+    }
+    *wait_us += esp_timer_get_time() - t0;
+    return ESP_OK;
 }
 
 static void present_cpu_scale(const fbp_frame_t *f, uint16_t *back)
@@ -453,6 +545,7 @@ static esp_err_t configure_source(uint32_t w, uint32_t h)
     s.src_h = h;
     if (mode == FBP_MODE_CPU_SCALE) {
         cpu_scale_tables();
+        cpu_scale_dma_check();
     }
     clear_frame_buffers();
 
@@ -519,6 +612,19 @@ esp_err_t fbp_init(const fbp_config_t *cfg)
         }
     }
 
+    if (cfg->rotation_cw != 0 && s.strip_free[0]) {
+        /* a turned panel is scaled by the CPU (FBP_MODE_CPU_SCALE): its strips go to the frame
+           buffer by DMA; strips of whole panel rows taken now, while internal RAM is free */
+        async_memcpy_config_t mc = ASYNC_MEMCPY_DEFAULT_CONFIG();
+        mc.backlog = 4;
+        mc.dma_burst_size = 64;
+        if (esp_async_memcpy_install_gdma_axi(&mc, &s_mcp) != ESP_OK) {
+            ESP_LOGW(TAG, "no DMA for copies: CPU scaling will write the frame buffer itself");
+            s_mcp = NULL;
+        } else if (!strips_reserve((size_t)cfg->panel_w * sizeof(uint16_t) * DMA_STRIP_ROWS)) {
+            ESP_LOGW(TAG, "could not reserve strip buffers for DMA copies");
+        }
+    }
     if (s.ppa && cfg->mode == FBP_MODE_PPA_STRIPS && cfg->strip_reserve_w) {
         /* taken now, while internal RAM is still free */
         if (!strips_reserve((size_t)cfg->strip_reserve_w * STRIP_ROWS_MAX * sizeof(uint16_t))) {
@@ -880,6 +986,10 @@ static esp_err_t present_one(void)
         break;
     }
     case FBP_MODE_CPU_SCALE:
+        if (s_dma_ok && present_cpu_scale_dma(f, back, &ppa_us) == ESP_OK) {
+            cpu_us = esp_timer_get_time() - t1 - ppa_us; /* ("scaler": waiting for the DMA) */
+            break;
+        }
         present_cpu_scale(f, back);
         xSemaphoreGive(s.src_free);
         cpu_us = esp_timer_get_time() - t1;
