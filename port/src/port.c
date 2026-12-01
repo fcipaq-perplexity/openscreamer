@@ -3,6 +3,7 @@
 #include "os_version.h"
 #include "port.h"
 #include <string.h>
+#include <errno.h>
 #include <stdint.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -195,9 +196,18 @@ static struct pack *pack_get(const char *name)
     char file[32], path[1024];
     snprintf(file, sizeof file, "%.15s.DAT", name);
     if (!ci_find(K->dir_data, file, path, sizeof path) && !ci_find(K->dir_gfx, file, path, sizeof path) &&
-        !(K->dir_anims[0] && ci_find(K->dir_anims, file, path, sizeof path))) return NULL;
+        !(K->dir_anims[0] && ci_find(K->dir_anims, file, path, sizeof path))) {
+#ifdef OS_ESP32
+        fprintf(stderr, "openscreamer: no container %s (%s, %s)\n", file, K->dir_data, K->dir_gfx);
+#endif
+        return NULL;
+    }
     FILE *f = fopen(path, "rb");
+#ifdef OS_ESP32
+    if (!f) { fprintf(stderr, "openscreamer: cannot open %s (%s)\n", path, strerror(errno)); return NULL; }
+#else
     if (!f) return NULL;
+#endif
     fseek(f, 0, SEEK_END);
     long len = ftell(f);
     fseek(f, 0, SEEK_SET);
@@ -227,10 +237,23 @@ static struct pack *pack_get(const char *name)
 #else
     unsigned char *b = len >= 36 ? malloc((size_t)len) : NULL;
 #endif
+#ifdef OS_ESP32
+    if (b && fread(b, 1, (size_t)len, f) != (size_t)len) {
+        fprintf(stderr, "openscreamer: cannot read %s (%ld bytes: %s)\n", path, len, strerror(errno));
+        free(b); b = NULL;
+    }
+    if (!b) { fclose(f); return NULL; }
+#else
     if (!b || fread(b, 1, (size_t)len, f) != (size_t)len) { free(b); fclose(f); return NULL; }
+#endif
     fclose(f);
     long dsize = (long)le32(b + len - 4);
-    if (dsize <= 0 || dsize % 32 || dsize > len - 4) { free(b); return NULL; }
+    if (dsize <= 0 || dsize % 32 || dsize > len - 4) {
+#ifdef OS_ESP32
+        fprintf(stderr, "openscreamer: %s is not a container (%ld bytes, directory %ld)\n", path, len, dsize);
+#endif
+        free(b); return NULL;
+    }
     free(use->bytes);
     use->bytes = NULL;
     snprintf(use->name, sizeof use->name, "%.15s", name);
@@ -298,7 +321,11 @@ static FILE *packed_open(const char *rel)
         uint32_t method = le32(r + 28);
         if (off < 0 || stored < 0 || off + stored > p->dir || real < 0 || real > (64L << 20)) return NULL;
         unsigned char *buf = malloc((size_t)real + 1);
+#ifdef OS_ESP32
+        if (!buf) { fprintf(stderr, "openscreamer: no memory for %s (%ld bytes)\n", rel, real); return NULL; }
+#else
         if (!buf) return NULL;
+#endif
         long got = method ? lzw_decode(p->bytes + off, stored, buf, real)
                           : (memcpy(buf, p->bytes + off, (size_t)(stored < real ? stored : real)), stored < real ? stored : real);
         if (got != real) {
@@ -333,6 +360,9 @@ static FILE *packed_open(const char *rel)
         m->bytes = buf; m->len = real; m->at = 0;
         static const cookie_io_functions_t io = { mem_read, NULL, mem_seek, mem_close };
         FILE *f = fopencookie(m, "rb", io);
+#ifdef OS_ESP32
+        if (!f) fprintf(stderr, "openscreamer: no stream for %s (%s)\n", rel, strerror(errno));
+#endif
         if (!f) { free(buf); free(m); }
         return f;
 #endif
@@ -862,6 +892,9 @@ const char *os_path(const char *path)
         mkdir(out, 0755);
         snprintf(out, 1024, "%s/openscreamer.ghosts/%s", K->home, path + 8);
     }
+#ifdef OS_ESP32
+    else if (path[0] != '/') snprintf(out, 1024, "%s/%s", K->home, path);   /* ESP32-P4: no current directory -- screenshots and the like to the home */
+#endif
     else return path;
     return out;
 }

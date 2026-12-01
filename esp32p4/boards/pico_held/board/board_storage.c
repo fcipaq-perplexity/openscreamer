@@ -44,7 +44,7 @@ esp_err_t board_sdcard_mount(const char **mount_point)
 
     const esp_vfs_fat_sdmmc_mount_config_t mount = {
         .format_if_mount_failed = false,
-        .max_files = 8,
+        .max_files = 10,
         .allocation_unit_size = 64 * 1024,
     };
     sdmmc_card_t *card = NULL;
