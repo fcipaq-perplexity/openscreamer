@@ -1,0 +1,3 @@
+# Profiler builds (README "Diagnostics"): core 0's program counter sampled every tick,
+# PROF lines in the log every 5 s. Used with -DSDKCONFIG_DEFAULTS=...;sdkconfig.defaults.profiler
+CONFIG_OS_PROFILER=y
