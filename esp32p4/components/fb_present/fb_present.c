@@ -311,7 +311,8 @@ static esp_err_t configure_source(uint32_t w, uint32_t h)
         if (scale <= 0) {
             /* largest 1/16 step that fits (PPA SRM scale resolution is 1/16) */
             float sx = (float)dw / w, sy = (float)dh / (h * aspect);
-            scale = (float)(int)((sx < sy ? sx : sy) * 16) / 16.0f;
+            /* (+ a little: 600 / (200 * 1.2f) is a hair under 2.5 in floats) */
+            scale = (float)(int)((sx < sy ? sx : sy) * 16 + 0.001f) / 16.0f;
         }
         ESP_RETURN_ON_FALSE(scale >= 1.0f / 16, ESP_ERR_INVALID_ARG, TAG, "source too large to scale");
         float scale_y = scale * aspect;

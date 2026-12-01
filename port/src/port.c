@@ -41,6 +41,9 @@ typedef struct block { struct block *prev, *next; size_t size; uint64_t magic; }
 #define MAGIC 0x4f53626c6f636b21ull
 
 #define PACKS 6          /* containers kept in memory at once */
+#ifdef OS_ESP32
+#define PACK_BUDGET (6L << 20)   /* ESP32-P4: and no more than this many bytes of them */
+#endif
 
 /* everything that must outlive os_state_restore() lives in this one block */
 typedef struct {
@@ -198,7 +201,32 @@ static struct pack *pack_get(const char *name)
     fseek(f, 0, SEEK_END);
     long len = ftell(f);
     fseek(f, 0, SEEK_SET);
+#ifdef OS_ESP32
+    /* ESP32-P4: 32 MB in all -- the containers kept are held to PACK_BUDGET together, the longest
+       unused let go first, and all of them when even that leaves no room (nothing else points
+       into them: a file read out of one is a copy) */
+    {
+        long kept = 0;
+        for (int i = 0; i < PACKS; i++) if (K->pack[i].bytes) kept += K->pack[i].len;
+        while (kept + len > PACK_BUDGET) {
+            struct pack *old = NULL;
+            for (int i = 0; i < PACKS; i++)
+                if (K->pack[i].bytes && (!old || K->pack[i].stamp < old->stamp)) old = &K->pack[i];
+            if (!old) break;
+            kept -= old->len;
+            free(old->bytes); old->bytes = NULL; old->name[0] = 0;
+        }
+    }
     unsigned char *b = len >= 36 ? malloc((size_t)len) : NULL;
+    if (!b && len >= 36) {
+        for (int i = 0; i < PACKS; i++) { free(K->pack[i].bytes); K->pack[i].bytes = NULL; K->pack[i].name[0] = 0; }
+        b = malloc((size_t)len);
+        if (!b) fprintf(stderr, "openscreamer: no memory for %s (%ld bytes)\n", path, len);
+    }
+    if (!use->bytes) use->name[0] = 0;
+#else
+    unsigned char *b = len >= 36 ? malloc((size_t)len) : NULL;
+#endif
     if (!b || fread(b, 1, (size_t)len, f) != (size_t)len) { free(b); fclose(f); return NULL; }
     fclose(f);
     long dsize = (long)le32(b + len - 4);
