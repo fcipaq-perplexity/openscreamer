@@ -76,6 +76,15 @@ extern char __start_osdata[], __stop_osdata[], __start_osbss[], __stop_osbss[];
 #define _edata       __stop_osdata
 #define __bss_start  __start_osbss
 #define _end         __stop_osbss
+#elif defined(OS_ESP32)
+/* ESP32-P4 (esp32p4/components/openscreamer/linker.lf): the port's objects' statics are
+   placed together by ESP-IDF's linker fragments, which name their ends -- nothing of
+   FreeRTOS, the drivers or the C library is among them */
+extern char _os_data_start[], _os_data_end[], _os_bss_start[], _os_bss_end[];
+#define __data_start _os_data_start
+#define _edata       _os_data_end
+#define __bss_start  _os_bss_start
+#define _end         _os_bss_end
 #elif defined(_WIN32)
 extern char __data_start__[], __data_end__[], __bss_start__[], __bss_end__[];
 #define __data_start __data_start__
@@ -217,6 +226,9 @@ static ssize_t mem_read(void *c, char *out, size_t n)
     return (ssize_t)n;
 }
 
+#ifdef OS_ESP32
+#define off64_t _off_t                       /* ESP32-P4: newlib's cookie streams seek with its own offset type */
+#endif
 static int mem_seek(void *c, off64_t *pos, int whence)
 {
     membuf *m = c;
@@ -675,6 +687,8 @@ void os_init(int argc, char **argv)
     exe[n < sizeof exe ? n : 0] = 0;
     for (char *c = exe; *c; c++) if (*c == '\\') *c = '/';
     { char *s = strrchr(exe, '/'); if (n > 0 && s) *s = 0; else strcpy(exe, "."); }
+#elif defined(OS_ESP32)
+    strcpy(exe, ".");                        /* ESP32-P4: no program file; -data and -home are given */
 #else
     ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
     if (n > 0) { exe[n] = 0; char *s = strrchr(exe, '/'); if (s) *s = 0; } else strcpy(exe, ".");

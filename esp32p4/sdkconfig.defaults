@@ -1,0 +1,41 @@
+# Common settings for all ESP32-P4 boards
+CONFIG_IDF_TARGET="esp32p4"
+CONFIG_IDF_EXPERIMENTAL_FEATURES=y
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_FREERTOS_HZ=1000
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=32000
+CONFIG_ESP_SYSTEM_PANIC_PRINT_HALT=y
+
+# Flash / partitions (the game data is on the SD card)
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# PSRAM - the game needs it for buffers and data
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_SPEED_200M=y
+CONFIG_SPIRAM_USE_MALLOC=y
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
+
+# Larger L2 cache with 128-byte lines: better PSRAM throughput for frame buffer work
+# (as in Espressif's P4 display examples). Costs 128 KB more internal RAM than the default.
+CONFIG_CACHE_L2_CACHE_256KB=y
+CONFIG_CACHE_L2_CACHE_LINE_128B=y
+
+# Game data on SD card (FAT): long file names for saves/config
+CONFIG_FATFS_LFN_HEAP=y
+
+# The port's static buffers (several MB of .bss) go to PSRAM (components/openscreamer/linker.lf)
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+
+# The game thread (core 0) computes for long stretches without blocking (scene
+# setup); don't make the task watchdog expect core 0's idle task to run.
+# Core 1 (presenter) is still checked.
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=n
+
+# Crashes: save a core dump to flash (partition "coredump"); main/crash_report.c
+# prints a summary on the next boot (the handheld has no UART for panic output).
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
+CONFIG_ESP_COREDUMP_SUMMARY_STACKDUMP_SIZE=1024

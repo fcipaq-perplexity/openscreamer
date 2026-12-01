@@ -19,7 +19,14 @@
 void s2_bad_address(uint32_t a);
 /* (the routines themselves: src/s2r_car.h, written by hand; the developer's reference build has
    them converted from the game's program instead, src/s2_gen.inc, never published) */
+#ifdef OS_ESP32
+/* ESP32-P4: 8 MB of its 32 are not kept for Screamer 2 when it is not played -- the block is
+   taken when a part first needs it (s2_mem_ready) and goes with the part's memory */
+extern uint8_t *s2_mem;
+int s2_mem_ready(void);
+#else
 extern uint8_t s2_mem[S2_SIZE];
+#endif
 
 /* the engine keeps a few variables in its CODE object (0x4cb98: what the ground query
    found; 0xb04a8); those pages are given out as they are asked for */

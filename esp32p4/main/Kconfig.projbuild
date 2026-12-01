@@ -1,0 +1,76 @@
+menu "OpenScreamer ESP32-P4"
+
+    config OS_DATA_DIR
+        string "Game folder on the SD card"
+        default "screamer"
+        help
+            A copy of Screamer: the folder that holds its DATA and GFX folders,
+            e.g. /sdcard/screamer/DATA/GEN.DAT.
+
+    config OS_HOME_DIR
+        string "Settings and saves folder on the SD card"
+        default "openscreamer"
+        help
+            Where the port keeps its settings, records, championship and
+            replays (made if missing).
+
+    config OS_GAME_STACK_KB
+        int "Game thread stack size (KB)"
+        default 128
+
+    config OS_FILL_HELPER
+        bool "Second core helps filling triangles"
+        default y
+        help
+            The port fills the race's triangles with two threads; the second
+            runs on core 1 next to the display presenter and the sound. Off:
+            core 0 fills them alone (OS_ONETHREAD).
+
+    config OS_AUDIO_VOLUME
+        int "Master volume (%)"
+        range 0 200
+        default 70
+        help
+            Scales the final mix before it goes to the board's sound output.
+            Above 100 can clip.
+
+    choice OS_PRESENT_MODE
+        prompt "Frame presentation"
+        default OS_PRESENT_PPA_STRIPS
+        help
+            How the game's 8-bit pictures reach the display: palette lookup by
+            the CPU, scaling by the PPA (320x200 is shown 4:3).
+
+        config OS_PRESENT_PPA_STRIPS
+            bool "PPA scaling, pipelined strips via internal RAM"
+        config OS_PRESENT_PPA_SCALE
+            bool "PPA scaling, full frame via PSRAM staging buffer"
+    endchoice
+
+    config OS_ENV
+        string "Port switches (NAME=VALUE;NAME=VALUE)"
+        default ""
+        help
+            Environment variables the port reads (docs/NOTES.md), e.g.
+            "OS_FRAMELOG=1" for frames a second and the port's work per
+            picture in the log, "OS_NOSOUND=1", "OS_TALL=1" (320x240 pictures).
+
+    config OS_DIAGNOSTICS
+        bool "Diagnostics (stall monitor, frame rate, crash hold)"
+        default n
+        help
+            A stall monitor (logs where the game is stuck when no picture was
+            shown for 3 s, and the presenter's frame rate every 10 s), every
+            button event in the log, and after a crash or fatal error a wait
+            of up to 60 s for a terminal before the device goes on. The crash
+            report itself is always printed.
+
+    config OS_PROFILER
+        bool "CPU profiler: sample the game core's PC (prints PROF lines)"
+        default n
+        help
+            A low-priority task on core 1 samples core 0's program counter
+            every tick and every 5 s prints the most frequent addresses (when
+            the game was busy). Map them with tools/prof_report.py.
+
+endmenu

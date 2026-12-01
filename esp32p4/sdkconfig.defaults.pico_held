@@ -1,0 +1,17 @@
+# Pico Held 2, PCB rev 1.3/1.4 (menuconfig: "PCB revision", default 1.4): ESP32-P4 v1.0, 32 MB PSRAM, 16 MB flash,
+# 720x720 MIPI-DSI panel (HD395003C30), built-in buttons, console over USB CDC.
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+CONFIG_ESP32P4_REV_MIN_100=y
+
+# No UART on this device. The console is a TinyUSB CDC-ACM device on the
+# high-speed USB port, started in board_init(): boot ROM/bootloader output and
+# anything logged before that is not visible. The USB-Serial-JTAG PHY pins are
+# not used for USB here (GPIO 25 is the I2S data line), so no secondary console.
+CONFIG_ESP_CONSOLE_NONE=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+CONFIG_TINYUSB_CDC_ENABLED=y
+CONFIG_TINYUSB_CDC_COUNT=1
+
+# Panic output cannot be seen here: reboot (the core dump is reported on the next
+# boot) instead of halting with a frozen screen. PWR_EN is held through the reset.
+CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y

@@ -1,0 +1,62 @@
+menu "Pico Held 2 board"
+
+    choice PICO_HELD_REV
+        prompt "PCB revision"
+        default PICO_HELD_REV_1_4
+        help
+            The revisions differ only in the Start/Select wiring
+            (snes9x hwcfg.h HW_CONFIG 2 = rev 1.3, HW_CONFIG 3 = rev 1.4).
+
+        config PICO_HELD_REV_1_3
+            bool "1.3 (Start GPIO 35 active low, Select GPIO 45 active high)"
+        config PICO_HELD_REV_1_4
+            bool "1.4 (Start GPIO 49 analog, Select GPIO 35 active low)"
+    endchoice
+
+    config PICO_HELD_ROTATION_CW
+        int "Display rotation (degrees clockwise: 0, 90, 180, 270)"
+        default 90
+        help
+            The panel is mounted turned; the presenter rotates the image by this
+            much (PPA, in hardware) so it appears upright.
+
+    config PICO_HELD_DPI_CLOCK_MHZ
+        int "DPI pixel clock (MHz)"
+        default 41
+        help
+            41 MHz gives ~53 Hz with the panel timing (snes9x uses 41 * fps / 60).
+
+    config PICO_HELD_BACKLIGHT_MAX
+        int "Backlight PWM duty at full brightness (1-255)"
+        range 1 255
+        default 51
+        help
+            Brightness has 10 steps up to this duty (snes9x maps 100 % to 51).
+            Stick click + L / R changes it; the level is kept on the SD card (pico_held.cfg).
+
+    config PICO_HELD_BRIGHTNESS_DEFAULT
+        int "Default brightness step (1-10)"
+        range 1 10
+        default 8
+
+    config PICO_HELD_STICK_SWAP_XY
+        bool "Analog stick: swap axes"
+        default n
+        help
+            The stick is mounted rotated: by default the ADC Y axis is screen
+            left/right and the ADC X axis is screen up/down (as in
+            esp32-quake-p2). Swap if horizontal and vertical are exchanged.
+
+    config PICO_HELD_STICK_INVERT_H
+        bool "Analog stick: invert left/right"
+        default n
+
+    config PICO_HELD_STICK_INVERT_V
+        bool "Analog stick: invert up/down"
+        default n
+
+    config PICO_HELD_DSI_TEST_PATTERN
+        bool "Show the DSI controller's colour bar test pattern (bring-up)"
+        default n
+
+endmenu

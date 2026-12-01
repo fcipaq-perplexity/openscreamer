@@ -1,0 +1,10 @@
+build/
+build.*/
+build_*/
+sdkconfig
+sdkconfig.*
+!sdkconfig.defaults
+!sdkconfig.defaults.*
+managed_components/
+*.pyc
+.vscode/

@@ -29,7 +29,17 @@
 #include "port.h"
 #include "sound.h"
 
+#ifdef OS_ESP32
+uint8_t *s2_mem;
+int s2_mem_ready(void)
+{
+    if (!s2_mem) s2_mem = calloc(1, S2_SIZE);         /* (the port's calloc: freed, and the pointer put back to 0, between parts) */
+    if (!s2_mem) fprintf(stderr, "screamer 2: no memory for the game's block (%u bytes)\n", (unsigned)S2_SIZE);
+    return s2_mem != NULL;
+}
+#else
 uint8_t  s2_mem[S2_SIZE];
+#endif
 static struct { uint32_t page; uint8_t bytes[0x1000]; } s2_code[32];
 uint32_t s2_sp;
 static uint32_t s2_heap;
@@ -106,7 +116,10 @@ int s2_available(void) { return 0; }
 int s2_reset(void)
 {
 #ifdef S2_CONVERTED
-    memset(s2_mem, 0, sizeof s2_mem);
+#ifdef OS_ESP32
+    if (!s2_mem_ready()) return 0;
+#endif
+    memset(s2_mem, 0, S2_SIZE);
     memset(s2_code, 0, sizeof s2_code);
     s2_gen_strings();
     s2_hooks_set();
@@ -743,6 +756,9 @@ static int s2m_unkeep(void)
 {
     s2_menu_kept_t *k = os_slot(9);
     if (!k || !k->resume) return 0;
+#ifdef OS_ESP32
+    if (!s2_mem_ready()) return 0;
+#endif
     k->resume = 0;
     memcpy(s2_mem, k->mem, S2_SIZE);
     memcpy(s2_code, k->code, sizeof k->code);

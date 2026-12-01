@@ -1,0 +1,20 @@
+# OpenScreamer's statics (see CMakeLists.txt): the initialised ones together in
+# internal RAM, the zeroed ones (several MB: pictures, depth table, Screamer 2's
+# memory) together in PSRAM; each run named by its ends, which port.c reads.
+#
+# The initialised ones go to .iram0.data, not .dram0.data: on chips before v3
+# ESP-IDF's script places the dram0_data mapping twice (.dram0.data and
+# .dram1.data), and SURROUND would name the ends of the second, empty one. On
+# the P4 both are the same internal RAM.
+[scheme:openscreamer_state]
+entries:
+    data -> iram0_data
+    bss -> extern_ram
+    common -> extern_ram
+
+[mapping:openscreamer]
+archive: libopenscreamer.a
+entries:
+    * (openscreamer_state);
+        data -> iram0_data SURROUND(os_data),
+        bss -> extern_ram SURROUND(os_bss)

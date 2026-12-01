@@ -439,13 +439,17 @@ static SDL_Texture *sys_texture(int w, int h)
 
 /* the picture (`rows` of fb's width from `pixels`) to the screen, through the palette as shown
    (show_palette); the fades asked for are put back after it.  The PC: through 32 bits into the
-   texture.  MISTER: the numbers and the palette to the core (mister_show). */
+   texture.  MISTER: the numbers and the palette to the core (mister_show).  ESP32-P4: to the
+   display's presenter (SDL_ESP_ShowIndexed, esp32p4/components/sdl_esp). */
 static void show_pixels(SDL_Texture *tex, const uint8_t *pixels, int rows)
 {
     const uint32_t *const pal = show_palette();
 #ifdef MISTER_HYBRID
     (void)tex;
     mister_show(os_slot(0), pixels, pal, FB_W, rows);
+#elif defined(OS_ESP32)
+    (void)tex;
+    SDL_ESP_ShowIndexed(pixels, pal, FB_W, rows);    /* ESP32-P4: the numbers and the palette to the display (esp32p4/) */
 #else
     static uint32_t rgb[FB_MAXW * (FB_MAXH + 40)];
     for (int i = 0; i < FB_W * rows; i++) rgb[i] = pal[pixels[i]];

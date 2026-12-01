@@ -1,0 +1,4 @@
+## Board support for the Pico Held 2: USB CDC console (TinyUSB device on the HS port).
+dependencies:
+  espressif/esp_tinyusb:
+    version: "^2.0.0"

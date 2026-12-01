@@ -68,6 +68,10 @@ one run.
 | `docs/NOTES.md`, `docs/NOTES2.md` | the full record for each game: every file format, where each rule of the game is in the original program, how it was checked, what is exact and what is the port's own |
 | `VERSION`, `tools/version.sh` | the version: the number in `VERSION`, its last part raised by one with every commit since |
 
+**ESP32-P4** (branch `picoheld2`): the Pico Held 2 handheld and Espressif's P4 Function EV
+Board, built with ESP-IDF over a small SDL2 stand-in -- see [`esp32p4/README.md`](esp32p4/README.md)
+(the code for it is in `esp32p4/` and behind `OS_ESP32`).
+
 The same source runs on the MiSTer FPGA as a hybrid core:
 [openscreamer_MiSTer](https://github.com/ItsDanik/openscreamer_MiSTer) (the code for it is in
 `port/src/mister.c` and behind `MISTER_HYBRID`; an ordinary build has none of it).

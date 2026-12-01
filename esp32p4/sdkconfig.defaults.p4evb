@@ -1,0 +1,14 @@
+# ESP32-P4 Function EV Board with the 7" 1024x600 MIPI-DSI panel (EK79007), GT911 touch
+CONFIG_BSP_LCD_TYPE_1024_600=y
+CONFIG_BSP_LCD_COLOR_FORMAT_RGB565=y
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+CONFIG_ESP32P4_REV_MIN_100=y
+
+# Do NOT let the BSP use DMA2D for draw_bitmap. In IDF 6.x the DMA2D copy path
+# (esp_lcd_panel_dpi.c, draw_bitmap_hook) does not write back the CPU cache of the
+# source buffer, so a PSRAM source is copied stale -> black screen.
+# The memcpy path handles cache sync correctly.
+CONFIG_BSP_LCD_USE_DMA2D=n
+
+# Two DPI frame buffers for page flipping (fb_present.c renders into the back buffer)
+CONFIG_BSP_LCD_DPI_BUFFER_NUMS=2
