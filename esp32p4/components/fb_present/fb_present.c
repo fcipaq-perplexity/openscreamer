@@ -297,6 +297,63 @@ static void clear_frame_buffers(void)
 }
 
 /* Allocate buffers and compute geometry for a source size. Presenter must be idle. */
+/* ---- CPU scaling (FBP_MODE_CPU_SCALE) -------------------------------------
+ * Every panel pixel of the output rectangle reads source[row_off[py] + col_off[px]]:
+ * for an upright panel a source row and column, for a turned one a source column
+ * and row -- the tables hold both the scaling and the turn. */
+#define CPU_TAB_MAX 1280
+static uint32_t s_row_off[CPU_TAB_MAX], s_col_off[CPU_TAB_MAX];
+static uint32_t s_cpu_px0, s_cpu_py0, s_cpu_pw, s_cpu_ph;
+
+/* source column / row for a logical output position */
+static uint32_t src_x_at(uint32_t lx) { return (uint32_t)((uint64_t)(lx - s.out_x) * s.src_w / s.out_w); }
+static uint32_t src_y_at(uint32_t ly) { return (uint32_t)((uint64_t)(ly - s.out_y) * s.src_h / s.out_h); }
+
+static void cpu_scale_tables(void)
+{
+    to_panel_rect(s.out_x, s.out_y, s.out_w, s.out_h, &s_cpu_px0, &s_cpu_py0, &s_cpu_pw, &s_cpu_ph);
+    const uint32_t W = s.log_w, H = s.log_h, pitch = s.src_w;
+    for (uint32_t i = 0; i < s_cpu_ph && i < CPU_TAB_MAX; i++) {
+        const uint32_t py = s_cpu_py0 + i;
+        switch (s.cfg.rotation_cw) {
+        case 90:  s_row_off[i] = src_x_at(py); break;                 /* lx = py */
+        case 270: s_row_off[i] = src_x_at(W - 1 - py); break;         /* lx = W-1-py */
+        case 180: s_row_off[i] = src_y_at(H - 1 - py) * pitch; break; /* ly = H-1-py */
+        default:  s_row_off[i] = src_y_at(py) * pitch; break;         /* ly = py */
+        }
+    }
+    for (uint32_t i = 0; i < s_cpu_pw && i < CPU_TAB_MAX; i++) {
+        const uint32_t px = s_cpu_px0 + i;
+        switch (s.cfg.rotation_cw) {
+        case 90:  s_col_off[i] = src_y_at(H - 1 - px) * pitch; break; /* ly = H-1-px */
+        case 270: s_col_off[i] = src_y_at(px) * pitch; break;         /* ly = px */
+        case 180: s_col_off[i] = src_x_at(W - 1 - px); break;         /* lx = W-1-px */
+        default:  s_col_off[i] = src_x_at(px); break;                 /* lx = px */
+        }
+    }
+}
+
+static void present_cpu_scale(const fbp_frame_t *f, uint16_t *back)
+{
+    const uint16_t *lut = s.lut;
+    const uint32_t pw = s_cpu_pw < CPU_TAB_MAX ? s_cpu_pw : CPU_TAB_MAX;
+    const uint32_t ph = s_cpu_ph < CPU_TAB_MAX ? s_cpu_ph : CPU_TAB_MAX;
+    for (uint32_t i = 0; i < ph; i++) {
+        const uint8_t *src = f->pixels + s_row_off[i];
+        uint16_t *d = back + (size_t)(s_cpu_py0 + i) * s.cfg.panel_w + s_cpu_px0;
+        uint32_t k = 0;
+        for (; k + 4 <= pw; k += 4) {
+            d[k] = lut[src[s_col_off[k]]];
+            d[k + 1] = lut[src[s_col_off[k + 1]]];
+            d[k + 2] = lut[src[s_col_off[k + 2]]];
+            d[k + 3] = lut[src[s_col_off[k + 3]]];
+        }
+        for (; k < pw; k++) {
+            d[k] = lut[src[s_col_off[k]]];
+        }
+    }
+}
+
 static esp_err_t configure_source(uint32_t w, uint32_t h)
 {
     ESP_RETURN_ON_FALSE(w > 0 && h > 0, ESP_ERR_INVALID_ARG, TAG, "empty source");
@@ -312,10 +369,11 @@ static esp_err_t configure_source(uint32_t w, uint32_t h)
          * strips (seen on the handheld; cf. the DIG-734 workaround in ppa_srm.c,
          * which only considers the unrotated output). */
         mode = FBP_MODE_DIRECT_1X;
-    } else if (cfg->rotation_cw != 0 && mode == FBP_MODE_DIRECT_1X) {
-        /* Rotated and scaled: the CPU rotates while converting, the PPA only
-         * scales (no PPA rotation, see above). */
-        mode = FBP_MODE_PPA_STRIPS;
+    } else if (cfg->rotation_cw != 0) {
+        /* Rotated and scaled: the CPU does it all. The PPA scaling strips the
+         * CPU had turned stalled for good after some seconds on the handheld
+         * ("PPA transaction did not complete"), as its rotation had before. */
+        mode = FBP_MODE_CPU_SCALE;
     }
 
     if (mode == FBP_MODE_DIRECT_1X) {
@@ -325,6 +383,21 @@ static esp_err_t configure_source(uint32_t w, uint32_t h)
         s.scale_x = s.scale_y = 1.0f;
         s.out_w = w;
         s.out_h = h;
+    } else if (mode == FBP_MODE_CPU_SCALE) {
+        /* any size: as large as fits, the shape kept (320x200 shown 4:3 on 720x720: 720x540) */
+        const float aspect = cfg->pixel_aspect > 0 ? cfg->pixel_aspect : 1.0f;
+        const float shown_h = (float)h * aspect;
+        if ((float)dw * shown_h <= (float)dh * (float)w) {
+            s.out_w = dw;
+            s.out_h = (uint32_t)((float)dw * shown_h / (float)w + 0.5f);
+        } else {
+            s.out_h = dh;
+            s.out_w = (uint32_t)((float)dh * (float)w / shown_h + 0.5f);
+        }
+        if (s.out_w > dw) s.out_w = dw;
+        if (s.out_h > dh) s.out_h = dh;
+        s.scale_x = (float)s.out_w / w;
+        s.scale_y = (float)s.out_h / h;
     } else {
         ESP_RETURN_ON_FALSE(s.ppa, ESP_ERR_INVALID_STATE, TAG, "PPA not set up");
         /* pixel_aspect: a source pixel's height over its width as shown (320x200
@@ -378,9 +451,12 @@ static esp_err_t configure_source(uint32_t w, uint32_t h)
     to_panel_rect(s.out_x, s.out_y, s.out_w, s.out_h, &px, &s.flip_y, &pw, &s.flip_h);
     s.src_w = w;
     s.src_h = h;
+    if (mode == FBP_MODE_CPU_SCALE) {
+        cpu_scale_tables();
+    }
     clear_frame_buffers();
 
-    static const char *names[] = {"PPA strips", "PPA full frame", "direct 1x (CPU)"};
+    static const char *names[] = {"PPA strips", "PPA full frame", "direct 1x (CPU)", "CPU scaling"};
     ESP_LOGI(TAG, "%s: %ux%u -> %ux%u at (%u,%u) on %ux%u display, rotated %u deg CW", names[mode],
              (unsigned)w, (unsigned)h, (unsigned)s.out_w, (unsigned)s.out_h, (unsigned)s.out_x,
              (unsigned)s.out_y, (unsigned)dw, (unsigned)dh, (unsigned)cfg->rotation_cw);
@@ -803,6 +879,11 @@ static esp_err_t present_one(void)
         ppa_us = esp_timer_get_time() - t2;
         break;
     }
+    case FBP_MODE_CPU_SCALE:
+        present_cpu_scale(f, back);
+        xSemaphoreGive(s.src_free);
+        cpu_us = esp_timer_get_time() - t1;
+        break;
     case FBP_MODE_DIRECT_1X:
         if (s.cfg.rotation_cw != 0) {
             convert_rotated(f, back, (int32_t)s.cfg.panel_w, (int32_t)s.log_w, (int32_t)s.log_h,

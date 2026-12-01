@@ -859,6 +859,26 @@ void SDL_ESP_ShowIndexed(const Uint8 *pixels, const Uint32 *palette, int width, 
     };
     fbp_submit(&f, &s_last_seq);
     s_last_present_us = esp_timer_get_time();
+#if !CONFIG_OS_DIAGNOSTICS
+    {
+        /* every 10 s: pictures a second and what the presenter spends on one (with diagnostics on,
+           the stall monitor says it) */
+        static int64_t since;
+        if (!since) {
+            since = s_last_present_us;
+        } else if (s_last_present_us - since >= 10000000) {
+            fbp_stats_t st;
+            fbp_take_stats(&st);
+            if (st.frames) {
+                ESP_LOGI(TAG, "display: %.1f pictures a second; presenter per picture: convert %.1f ms, "
+                         "scaler %.1f ms, busy %.1f ms",
+                         st.frames * 1e6f / (float)(s_last_present_us - since), st.convert_us / 1000.0f / st.frames,
+                         st.scale_us / 1000.0f / st.frames, st.busy_us / 1000.0f / st.frames);
+            }
+            since = s_last_present_us;
+        }
+    }
+#endif
 }
 
 int64_t sdl_esp_last_present_us(void)

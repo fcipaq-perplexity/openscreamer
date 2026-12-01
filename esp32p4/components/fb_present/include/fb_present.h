@@ -33,6 +33,9 @@ typedef enum {
                             frame buffer asynchronously while the next strip is converted */
     FBP_MODE_PPA_SCALE,  /* convert the whole frame to a PSRAM staging buffer, then PPA-scale */
     FBP_MODE_DIRECT_1X,  /* convert straight into the frame buffer, unscaled, centred */
+    FBP_MODE_CPU_SCALE,  /* the CPU converts, scales (nearest) and turns in one pass straight into
+                            the frame buffer, no PPA: used for a turned panel, where the PPA's
+                            scaler stalled for good (seen on the handheld) */
 } fbp_mode_t;
 
 typedef struct {

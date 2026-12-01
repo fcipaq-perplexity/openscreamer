@@ -15,7 +15,7 @@ Selected at configure time with `-DOS_BOARD=<name>` (default `pico_held`); each 
 
 | `OS_BOARD` | Hardware | Picture | Input | Sound | Console |
 |---|---|---|---|---|---|
-| `pico_held` | **Pico Held 2**, PCB rev 1.4 (or 1.3: menuconfig "PCB revision"), ESP32-P4 v1.0 (minimum revision v1.0), 32 MB PSRAM, 16 MB flash | 320x200 shown 4:3 as 720x537 (PPA, turned 90° for the panel) | buttons + analog stick as a game controller | I2S amplifier | USB CDC (TinyUSB, HS port) |
+| `pico_held` | **Pico Held 2**, PCB rev 1.4 (or 1.3: menuconfig "PCB revision"), ESP32-P4 v1.0 (minimum revision v1.0), 32 MB PSRAM, 16 MB flash | 320x200 shown 4:3 as 720x540 (the CPU scales and turns it 90° for the panel) | buttons + analog stick as a game controller | I2S amplifier | USB CDC (TinyUSB, HS port) |
 | `p4evb` | **ESP32-P4 Function EV Board**, chip v0.1 (minimum revision set to v0.1), with the 7" 1024x600 panel | 320x200 shown 4:3 as 800x600 | USB keyboard on the USB-A port | none (the codec is not wired up) | UART |
 
 ## Build
@@ -82,7 +82,7 @@ is used. Axes / inversion: menuconfig "Pico Held 2 board".
 | `main/` | Firmware: board bring-up, the game thread (core 0), exit handling, crash report, battery icon, stall monitor |
 | `components/openscreamer/` | Builds `../port/src` with `OS_ESP32`; `linker.lf` places the port's statics (below) |
 | `components/sdl_esp/` | `SDL.h`: the part of SDL2 the port uses, on FreeRTOS and the board API |
-| `components/fb_present/` | 8-bit frame + palette → RGB565, PPA scaling (separate x / y scale for 4:3), page flip, on core 1 |
+| `components/fb_present/` | 8-bit frame + palette → RGB565, PPA scaling (separate x / y scale for 4:3) or, on a turned panel, CPU scaling and turning in one pass (the PPA stalled there), page flip, on core 1 |
 | `components/board_api/` | Board API (`board.h`): display, SD card, keyboard keys or built-in controller, sound, battery |
 | `boards/<board>/board/` | The two boards' support |
 
