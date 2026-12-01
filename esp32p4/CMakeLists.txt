@@ -25,6 +25,12 @@ endif()
 # Trim the build to main and what it depends on.
 set(COMPONENTS main)
 
+# The component manager's check for newer versions reads their manifests; a newer
+# esp_video (pulled in by the dev board's BSP) asks for a Kconfig option the locked
+# one does not define, and the configuration then stops ("Missing required kconfig
+# option after retry"). The lock files decide the versions: no check.
+set(ENV{IDF_COMPONENT_CHECK_NEW_VERSION} 0)
+
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 idf_build_set_property(DEPENDENCIES_LOCK "${CMAKE_CURRENT_LIST_DIR}/dependencies.lock.${OS_BOARD}")
 project(openscreamer_esp32p4)
