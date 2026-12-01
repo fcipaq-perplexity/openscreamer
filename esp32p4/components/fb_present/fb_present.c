@@ -304,6 +304,10 @@ static void clear_frame_buffers(void)
  * and row -- the tables hold both the scaling and the turn. */
 #define CPU_TAB_MAX 1280
 static uint32_t s_row_off[CPU_TAB_MAX], s_col_off[CPU_TAB_MAX];
+/* turned panels (90 / 270): a panel row is a source COLUMN, read once into s_col565 (in
+   screen colours) and spread out by s_col_idx (the source row of each panel pixel) */
+static uint16_t s_col_idx[CPU_TAB_MAX];
+static uint16_t s_col565[CPU_TAB_MAX];
 static uint32_t s_cpu_px0, s_cpu_py0, s_cpu_pw, s_cpu_ph;
 
 /* source column / row for a logical output position */
@@ -326,8 +330,8 @@ static void cpu_scale_tables(void)
     for (uint32_t i = 0; i < s_cpu_pw && i < CPU_TAB_MAX; i++) {
         const uint32_t px = s_cpu_px0 + i;
         switch (s.cfg.rotation_cw) {
-        case 90:  s_col_off[i] = src_y_at(H - 1 - px) * pitch; break; /* ly = H-1-px */
-        case 270: s_col_off[i] = src_y_at(px) * pitch; break;         /* ly = px */
+        case 90:  s_col_idx[i] = (uint16_t)src_y_at(H - 1 - px); s_col_off[i] = s_col_idx[i] * pitch; break; /* ly = H-1-px */
+        case 270: s_col_idx[i] = (uint16_t)src_y_at(px); s_col_off[i] = s_col_idx[i] * pitch; break;         /* ly = px */
         case 180: s_col_off[i] = src_x_at(W - 1 - px); break;         /* lx = W-1-px */
         default:  s_col_off[i] = src_x_at(px); break;                 /* lx = px */
         }
@@ -388,6 +392,9 @@ static esp_err_t present_cpu_scale_dma(const fbp_frame_t *f, uint16_t *back, uin
     const uint32_t W = s.cfg.panel_w;
     const uint32_t pw = s_cpu_pw < CPU_TAB_MAX ? s_cpu_pw : CPU_TAB_MAX;
     const uint32_t ph = s_cpu_ph < CPU_TAB_MAX ? s_cpu_ph : CPU_TAB_MAX;
+    const uint16_t *lut = s.lut;
+    const bool turned = (s.cfg.rotation_cw == 90 || s.cfg.rotation_cw == 270) && s.src_h <= CPU_TAB_MAX;
+    const uint16_t *last = NULL; /* the panel row made last (its strip may already be on its way: read only) */
     /* no dirty cache lines of the frame buffer may be written back over the DMA's rows later */
     esp_cache_msync(back + (size_t)s_cpu_py0 * W, (size_t)ph * W * sizeof(uint16_t),
                     ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
@@ -398,8 +405,36 @@ static esp_err_t present_cpu_scale_dma(const fbp_frame_t *f, uint16_t *back, uin
         wait_strip(b);
         *wait_us += esp_timer_get_time() - t0;
         uint16_t *strip = s.strip[b];
-        for (uint32_t r = 0; r < rows; r++) {
-            cpu_scale_row(f->pixels, y + r, strip + (size_t)r * W + s_cpu_px0, pw);
+        if (turned) {
+            for (uint32_t r = 0; r < rows; r++) {
+                const uint32_t i = y + r;
+                uint16_t *d = strip + (size_t)r * W + s_cpu_px0;
+                if (i > 0 && s_row_off[i] == s_row_off[i - 1]) {
+                    memcpy(d, last, pw * sizeof(uint16_t)); /* the same source column again */
+                } else {
+                    /* the column once, in screen colours, then spread over the row */
+                    const uint8_t *src = f->pixels + s_row_off[i];
+                    const uint32_t pitch = f->pitch, h = s.src_h;
+                    for (uint32_t j = 0; j < h; j++) {
+                        s_col565[j] = lut[src[(size_t)j * pitch]];
+                    }
+                    uint32_t k = 0;
+                    for (; k + 4 <= pw; k += 4) {
+                        d[k] = s_col565[s_col_idx[k]];
+                        d[k + 1] = s_col565[s_col_idx[k + 1]];
+                        d[k + 2] = s_col565[s_col_idx[k + 2]];
+                        d[k + 3] = s_col565[s_col_idx[k + 3]];
+                    }
+                    for (; k < pw; k++) {
+                        d[k] = s_col565[s_col_idx[k]];
+                    }
+                }
+                last = d;
+            }
+        } else {
+            for (uint32_t r = 0; r < rows; r++) {
+                cpu_scale_row(f->pixels, y + r, strip + (size_t)r * W + s_cpu_px0, pw);
+            }
         }
         if (y + rows >= ph) {
             xSemaphoreGive(s.src_free); /* the source is no longer read */
