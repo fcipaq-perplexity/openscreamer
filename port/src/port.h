@@ -40,6 +40,11 @@ void *os_realloc(void *p, size_t n);
 void  os_free(void *p);
 /* memory that outlives the parts -- for what an os_slot keeps; never freed */
 void *os_keep_calloc(size_t n, size_t each);
+#ifdef OS_ESP32
+/* ESP32-P4: a buffer the pictures are made in, of n bytes: in the fast internal RAM if it fits
+   (id 0..1: the firmware's blocks, sdl_esp.h, which outlive the parts), else like malloc */
+void *os_fast_malloc(int id, size_t n);
+#endif
 
 /*
  * ONE PROGRAM, SEVERAL PARTS.  The menu, a race and the intro each expect to

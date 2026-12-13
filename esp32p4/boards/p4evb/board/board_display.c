@@ -31,7 +31,7 @@ esp_err_t board_display_init(board_display_t *out)
 
     out->width = BSP_LCD_H_RES;
     out->height = BSP_LCD_V_RES;
-    out->rotation_cw = 0;
+    out->rotation_cw = CONFIG_P4EVB_ROTATION_CW;
     ESP_LOGI(TAG, "display %ux%u ready", (unsigned)out->width, (unsigned)out->height);
     return ESP_OK;
 }

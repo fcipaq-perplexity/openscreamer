@@ -115,11 +115,18 @@ static void *game_thread(void *arg)
 {
     (void)arg;
     static char a0[] = "openscreamer", a1[] = "-data", a3[] = "-home", a5[] = "-game", a6[] = "1";
-    char *argv[] = {a0, a1, s_data_dir, a3, s_home_dir, a5, a6, NULL};
+    char *argv[16] = {a0, a1, s_data_dir, a3, s_home_dir, a5, a6};
+    int argc = 7;
+    /* OS_ARGS: more of the command line, e.g. "build/dec/MAP1 1" for straight into a race on track 1 */
+    static char more[96];
+    snprintf(more, sizeof more, "%s", getenv("OS_ARGS") ? getenv("OS_ARGS") : "");
+    for (char *save = NULL, *a = strtok_r(more, " ", &save); a && argc < 15; a = strtok_r(NULL, " ", &save)) {
+        argv[argc++] = a;
+    }
     ESP_LOGI(TAG, "starting OpenScreamer: data %s, home %s (free PSRAM %u KB, internal %u KB)", s_data_dir,
              s_home_dir, (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
-    int rc = openscreamer_main(7, argv);
+    int rc = openscreamer_main(argc, argv);
     fflush(stdout);
     on_game_end(rc);
     esp_restart();
@@ -145,6 +152,8 @@ static void audio_write(const int16_t *stereo, size_t frames)
 static void game_start(const board_display_t *disp)
 {
     s_disp = *disp;
+    set_env_list(CONFIG_OS_ENV);
+    sdl_esp_reserve();
     const char *mount = NULL;
     if (board_sdcard_mount(&mount) != ESP_OK) {
         ESP_LOGE(TAG, "SD card not mounted; the game is expected in %s/%s", mount ? mount : "/sdcard",
@@ -188,7 +197,6 @@ static void game_start(const board_display_t *disp)
 #if !CONFIG_OS_FILL_HELPER
     setenv("OS_ONETHREAD", "1", 1); /* triangles filled by the game's core alone */
 #endif
-    set_env_list(CONFIG_OS_ENV);
     char env_file[128];
     snprintf(env_file, sizeof env_file, "%s/env.txt", s_home_dir);
     set_env_file(env_file);
@@ -196,6 +204,7 @@ static void game_start(const board_display_t *disp)
 
     esp_pthread_cfg_t pcfg = esp_pthread_get_default_config();
     pcfg.stack_size = CONFIG_OS_GAME_STACK_KB * 1024;
+    pcfg.stack_alloc_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT; /* (internal RAM: the cache and the pictures) */
     pcfg.pin_to_core = 0;
     pcfg.prio = 5;
     pcfg.thread_name = "game";
@@ -222,7 +231,7 @@ void app_main(void)
        first picture (the presenter leaves the panel as it is until then) */
     screen_show_image(&disp, NULL, 0, 0, 0xFFFF);
 #if CONFIG_OS_PROFILER
-    pc_sampler_start(0, 1, 5);
+    pc_sampler_start(CONFIG_OS_PROFILER_CORE, !CONFIG_OS_PROFILER_CORE, 15);
 #endif
     game_start(&disp);
 }

@@ -2357,6 +2357,39 @@ Not checked by ear by me, of course.
 
 ---
 
+### 33. THE ESP32-P4: WHY IT WAS JERKY (2026-12-13; `esp32p4/`, `port/src` behind `OS_ESP32`)
+
+Smooth on the dev board, jerky on the Pico Held. The turned picture was blamed; it costs about
+two pictures a second. **The difference was the sound**: the dev board plays none, and the FM
+chip in software took 160-180 % of core 1, which also fills triangles and makes the display's
+picture. Measured on the dev board turned by 90 degrees with the sound mixed and thrown away
+(esp32p4/README.md, "The dev board as a Pico Held"), track 1, the robot's 1500 pictures:
+
+| state | pictures a second |
+|---|---|
+| as it was | 9.3 (longest picture 239 ms, the sound did not keep up) |
+| the FM chip in blocks (`nuked/opl3_blocks.c`, same samples) | 21.4 |
+| picture buffers in internal RAM, the rest in PSRAM, small waits | 23.7 |
+| the voices' own lock | 26-27 |
+| the display's copy by the port's own DMA lists | 28.3 |
+| sky and clearing in bands, smoke's own loop | 29.1 (longest 50 ms) |
+
+- **The lock** was the one that hid: SDL's audio lock is held while a whole block is mixed, and
+  the game takes it many times a picture (pitch, volume): 14 ms of 43 were spent waiting. The
+  profiler shows no such thing -- a waiting thread has no PC. *Time the phases of a picture, do
+  not only sample.* The mixer now works on a copy of the voices under a lock of their own.
+- The sound must be above the triangle helper in priority, or it starves once nothing waits.
+- With a core's scheduler held (`SDL_ESP_HoldCore`) nothing may call the system: `getenv` takes a
+  lock and the firmware stops.
+- The triangles: hardly any pixel is drawn twice (68000 tried, 56000 drawn); each costs some 130
+  cycles, most of it waiting for PSRAM. Tried and no gain: looking for hidden runs of eight
+  pixels first (slower), the routine in internal RAM and -O3 (1 %). Textures read from internal
+  RAM would give at most 8 %: not done.
+- Checked: the sums of the race's picture every 50 pictures are those of the renderer before all
+  this (31 of 31); the display's DMA picture equals the CPU's pixel by pixel. On the
+  Pico Held: "runs really nice" (Danik), not measured. Not checked: Screamer 2 on the board, the
+  MiSTer build.
+
 ## What is next
 
 (Rewritten 2026-10-11; the list that stood here was from 2026-10-08 and done.)

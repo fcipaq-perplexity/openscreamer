@@ -18,7 +18,7 @@ static const char *TAG = "prof";
 
 #define TABLE_BITS 13
 #define TABLE_SIZE (1u << TABLE_BITS)
-#define TOP_N 100
+#define TOP_N 600 /* (fewer leave out most of the port's long loops) */
 #define MIN_BUSY_SAMPLES 200
 
 typedef struct {
@@ -84,7 +84,7 @@ static void sampler_task(void *arg)
         if (xTaskGetCurrentTaskHandleForCore(s_core) == xTaskGetIdleTaskHandleForCore(s_core)) {
             s_idle++;
         } else {
-            uint32_t pc = read_pc(s_core);
+            uint32_t pc = read_pc(s_core) & ~15u; /* (by 16 bytes: long loops would be lost in the tail) */
             unchanged = (pc == prev) ? unchanged + 1 : 0;
             prev = pc;
             if (unchanged == 1000) {
@@ -122,7 +122,8 @@ esp_err_t pc_sampler_start(int profiled_core, int sampler_core, int report_s)
     /* Enable PC recording ("pdebug") for the profiled core. */
     REG_SET_BIT(profiled_core ? ASSIST_DEBUG_CORE_1_RCD_EN_REG : ASSIST_DEBUG_CORE_0_RCD_EN_REG,
                 ASSIST_DEBUG_CORE_0_RCD_PDEBUGEN | ASSIST_DEBUG_CORE_0_RCD_RECORDEN);
-    ESP_RETURN_ON_FALSE(xTaskCreatePinnedToCore(sampler_task, "prof", 3072, NULL, 1, NULL, sampler_core) == pdPASS,
+    /* (above everything that may keep the core for long: it needs a moment every tick) */
+    ESP_RETURN_ON_FALSE(xTaskCreatePinnedToCore(sampler_task, "prof", 3072, NULL, 7, NULL, sampler_core) == pdPASS,
                         ESP_ERR_NO_MEM, TAG, "task");
     ESP_LOGI(TAG, "sampling core %d every tick, report every %d s", profiled_core, s_report_s);
     return ESP_OK;

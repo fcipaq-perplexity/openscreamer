@@ -394,6 +394,16 @@ int SDL_UpdateTexture(SDL_Texture *texture, const SDL_Rect *rect, const void *pi
    SDL_RenderPresent then waits for the panel as a vsync would. */
 void SDL_ESP_ShowIndexed(const Uint8 *pixels, const Uint32 *palette, int width, int rows);
 
+/* ESP: between the two this thread keeps its core: no other task of that core is let in. For
+   the moments a thread holds a spin lock the other core waits for: were it put aside for the
+   presenter or the sound then, the other core would stand still as long. Keep it short. */
+void SDL_ESP_HoldCore(void);
+void SDL_ESP_ReleaseCore(void);
+
+/* ESP: block `id` (0, 1) of the internal RAM set aside at the start (sdl_esp_reserve), NULL when
+   there is none or it is smaller than n. */
+void *SDL_ESP_FastBlock(int id, size_t n);
+
 /* ---- audio ---- */
 typedef Uint16 SDL_AudioFormat;
 #define AUDIO_U8 0x0008

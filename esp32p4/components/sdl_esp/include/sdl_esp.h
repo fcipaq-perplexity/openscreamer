@@ -32,6 +32,10 @@ typedef struct {
     int thread_core;
 } sdl_esp_config_t;
 
+/* Take the big blocks of internal RAM the race's pictures are made in (SDL_ESP_FastBlock). To be
+ * called early, while there is a piece that large. */
+void sdl_esp_reserve(void);
+
 esp_err_t sdl_esp_init(const sdl_esp_config_t *cfg);
 
 /* A key of the board's keyboard (USB HID usage = SDL scancode); any task. */

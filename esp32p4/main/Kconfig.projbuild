@@ -70,7 +70,16 @@ menu "OpenScreamer ESP32-P4"
         default n
         help
             A low-priority task on core 1 samples core 0's program counter
-            every tick and every 5 s prints the most frequent addresses (when
+            every tick and every 15 s prints the most frequent addresses (when
             the game was busy). Map them with tools/prof_report.py.
+
+    config OS_PROFILER_CORE
+        int "Core to sample"
+        depends on OS_PROFILER
+        range 0 1
+        default 0
+        help
+            0: the game. 1: the sound, the second triangle thread and the
+            presenter (sampled from core 0).
 
 endmenu

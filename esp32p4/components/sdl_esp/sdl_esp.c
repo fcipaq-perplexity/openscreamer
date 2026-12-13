@@ -164,6 +164,39 @@ void SDL_DetachThread(SDL_Thread *t)
     (void)t; /* (the record stays: the threads the port starts live as long as the program) */
 }
 
+#define FAST_BLOCKS 2
+static void *s_fast[FAST_BLOCKS];
+static size_t s_fast_size[FAST_BLOCKS];
+
+void sdl_esp_reserve(void)
+{
+    /* the port's 320x200 picture (8 bits a pixel), and whose each pixel is (16 bits) */
+    static const size_t want[FAST_BLOCKS] = {320 * 200, 320 * 200 * 2};
+    for (int i = FAST_BLOCKS - 1; i >= 0; i--) { /* the biggest first */
+        const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        const size_t all = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        s_fast[i] = heap_caps_aligned_alloc(128, want[i], MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        s_fast_size[i] = s_fast[i] ? want[i] : 0;
+        ESP_LOGI(TAG, "fast block %d: %u bytes %s (internal RAM was %u KB, largest block %u KB)", i, (unsigned)want[i],
+                 s_fast[i] ? "set aside" : "NOT to be had", (unsigned)(all / 1024), (unsigned)(largest / 1024));
+    }
+}
+
+void *SDL_ESP_FastBlock(int id, size_t n)
+{
+    return id >= 0 && id < FAST_BLOCKS && n <= s_fast_size[id] ? s_fast[id] : NULL;
+}
+
+void SDL_ESP_HoldCore(void)
+{
+    vTaskSuspendAll(); /* (this core's scheduler only; interrupts go on) */
+}
+
+void SDL_ESP_ReleaseCore(void)
+{
+    xTaskResumeAll();
+}
+
 struct SDL_semaphore {
     SemaphoreHandle_t h;
 };
@@ -814,7 +847,7 @@ void SDL_ESP_ShowIndexed(const Uint8 *pixels, const Uint32 *palette, int width, 
     fbp_wait_source_released(); /* (the copy below is what the presenter reads) */
     if (n > s_frame_size) {
         heap_caps_free(s_frame);
-        s_frame = heap_caps_aligned_alloc(128, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_frame = heap_caps_aligned_alloc(128, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); /* (the cache holds all of it) */
         s_frame_size = s_frame ? n : 0;
         if (!s_frame) {
             ESP_LOGE(TAG, "no memory for a %dx%d picture", width, rows);
@@ -994,7 +1027,7 @@ int SDL_OpenAudio(SDL_AudioSpec *want, SDL_AudioSpec *have)
     s_audio.open = true;
     xSemaphoreGiveRecursive(s_audio.lock);
     if (!s_audio.task &&
-        xTaskCreatePinnedToCore(audio_task, "sdl_audio", 8192, NULL, 4, &s_audio.task, s_cfg.thread_core) != pdPASS) {
+        xTaskCreatePinnedToCore(audio_task, "sdl_audio", 8192, NULL, 5, &s_audio.task, s_cfg.thread_core) != pdPASS) {
         s_audio.open = false;
         s_error = "no sound task";
         return -1;

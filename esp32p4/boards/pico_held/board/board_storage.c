@@ -6,6 +6,7 @@
 #include "pins.h"
 
 #include "esp_check.h"
+#include "esp_heap_caps.h"
 #include "esp_vfs_fat.h"
 #include "driver/sdmmc_host.h"
 #include "sd_pwr_ctrl_by_on_chip_ldo.h"
@@ -36,6 +37,10 @@ esp_err_t board_sdcard_mount(const char **mount_point)
     host.slot = SDMMC_HOST_SLOT_0;
     host.max_freq_khz = SDMMC_FREQ_HIGHSPEED;
     host.pwr_ctrl_handle = pwr;
+    /* The card's reads need a DMA buffer in internal RAM. Without one given here the driver takes
+     * one for every read, and once the game's many small pieces fill internal RAM there is none:
+     * files "not found" half way through loading a race. */
+    host.dma_aligned_buffer = heap_caps_aligned_alloc(128, 8 * 1024, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
 
     sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
     slot.width = 4; /* slot 0 uses its IO MUX pins, no GPIO matrix routing */

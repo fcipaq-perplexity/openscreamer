@@ -20,13 +20,13 @@ idf_component_register(
          "${OS_SRC}/third_party/decoders.c"
          "${OS_SRC}/music.c"
          "${OS_SRC}/fmchip.c"
-         "${OS_SRC}/nuked/opl3.c"
+         "${OS_SRC}/nuked/opl3_blocks.c"
          "${OS_SRC}/port.c"
          "${OS_SRC}/controls.c"
          "${OS_SRC}/s2_hooks.c"
     PRIV_INCLUDE_DIRS "${OS_SRC}" "${CMAKE_CURRENT_BINARY_DIR}"
     REQUIRES sdl_esp
-    PRIV_REQUIRES vfs
+    PRIV_REQUIRES vfs heap
     LDFRAGMENTS "linker.lf"
 )
 

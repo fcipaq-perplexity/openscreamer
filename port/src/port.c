@@ -9,6 +9,9 @@
 #include <sys/stat.h>
 #include <dirent.h>
 #include <strings.h>
+#ifdef OS_ESP32
+#include "esp_heap_caps.h"
+#endif
 #ifdef MISTER_HYBRID
 #include "mister.h"
 #endif
@@ -935,7 +938,13 @@ FILE *os_fopen(const char *path, const char *mode)
 
 void *os_malloc(size_t n)
 {
+#ifdef OS_ESP32
+    /* ESP32-P4: always PSRAM -- a track is thousands of small blocks, which the C library would put
+       into the internal RAM until the system had none left for a lock or the SD card */
+    block *b = heap_caps_malloc(sizeof *b + n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
     block *b = malloc(sizeof *b + n);
+#endif
     if (!b) return NULL;
     b->size = n; b->magic = MAGIC; b->prev = NULL;
     b->next = K ? K->blocks : NULL;
@@ -950,6 +959,15 @@ void *os_keep_calloc(size_t n, size_t each)
 {
     return calloc(n, each);
 }
+
+#ifdef OS_ESP32
+void *SDL_ESP_FastBlock(int id, size_t n);       /* (SDL.h of esp32p4/) */
+void *os_fast_malloc(int id, size_t n)
+{
+    void *p = SDL_ESP_FastBlock(id, n);
+    return p ? p : os_malloc(n);
+}
+#endif
 
 void *os_calloc(size_t n, size_t each)
 {

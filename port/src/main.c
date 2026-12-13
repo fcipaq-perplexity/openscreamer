@@ -685,23 +685,26 @@ static void pic_put(const uint8_t *pic, int scene)
 /* the backdrop as whole pixels, made once (and by the main thread: sky_paint
    may be another thread's work, and the port's memory is the main thread's) */
 static const uint8_t *g_sky_packed;
+static int g_sky_mark;                               /* OS_SKYMARK (read here: sky_paint may be running where the system may not be called) */
 static void sky_ready(const sky *s)
 {
+    g_sky_mark = getenv("OS_SKYMARK") != NULL;
     g_sky_packed = s->pix;                           /* (the numbers as they are: nothing to make any more) */
 }
 
 static void sky_paint(const float yaw, const float pitch, const float roll,
-                      const sky *s, float focal_x, float focal_y)
+                      const sky *s, float focal_x, float focal_y, int y_from, int y_to)      /* rows y_from to before y_to */
 {
     (void)focal_x;
-    if (getenv("OS_SKYMARK")) {                 /* a test: no backdrop but magenta, to find holes in the scene */
-        memset(fb, pal_near(0xff00ff), FB_BYTES);
+    const size_t at_ = (size_t)y_from * FB_W, n_ = (size_t)(y_to - y_from) * FB_W;
+    if (g_sky_mark) {                 /* a test: no backdrop but magenta, to find holes in the scene */
+        memset(fb + at_, pal_near(0xff00ff), n_);
         return;
     }
     if (!s->pix) {
         /* no backdrop (Screamer 2: indoors, or the condition without one): the clear colour */
         const uint8_t clear = os_game() == 2 && g_ground_colour >= 0 ? (uint8_t)g_ground_colour : pal_near(COL_SKY_FALLBACK);
-        memset(fb, clear, FB_BYTES);
+        memset(fb + at_, clear, n_);
         return;
     }
     float cr = cosf(roll), sr = sinf(roll);
@@ -727,7 +730,7 @@ static void sky_paint(const float yaw, const float pitch, const float roll,
     const uint8_t ground = g_ground_colour >= 0 ? (uint8_t)g_ground_colour : pal_near(COL_GROUND);
     const int w = s->w, h = s->h, pow2 = (w & (w - 1)) == 0;
     const int du = (int)(cr / sx * 65536.0f), dv = (int)(-sr / sx * 65536.0f);
-    for (int y = 0; y < g_vh; y++) {
+    for (int y = y_from; y < g_vh && y < y_to; y++) {
         uint8_t *row = fb + (size_t)y * FB_W;
         const float ax = -FB_W * 0.5f / sx, ay = (g_cy - (float)y) / sy;
         const float ux = ax * cr - ay * sr, uy = ax * sr + ay * cr;
@@ -1237,7 +1240,12 @@ typedef struct {
     float ground_vy, eye_h;             /* sprite: g_obj_ground_vy, g_obj_eye_h */
 } tri_job;
 
-static void raster_job(const tri_job *j, int rows, int counted);
+#ifdef OS_ESP32
+#define OS_HOT __attribute__((section(".iram1.os_hot"), noinline, optimize("O3")))      /* ESP32-P4: in the chip's own memory, not the flash */
+#else
+#define OS_HOT
+#endif
+static void OS_HOT raster_job(const tri_job *j, int rows, int counted);
 static void raster_list(const tri_job *j);
 
 static void raster_tri(const vtx *a, const vtx *b, const vtx *c,
@@ -1357,6 +1365,7 @@ static void raster_job(const tri_job *j, int rows, int counted)      /* rows: bi
     const float fog = g_fog;
     const int   fogged = fog > 0.0f;
     const int   plain = !glass && !fogged && flat < 0 && !wraps;
+    const int   veil = glass && g_have_smg && flat < 0 && !g_dbg_quad;
     const uint8_t *const fade = j->fade;
     for (int y = ys; y <= ye; y++) {
         if (!(rows >> (y & 7) & 1)) continue;               /* another lane's row */
@@ -1420,6 +1429,26 @@ static void raster_job(const tri_job *j, int rows, int counted)      /* rows: bi
                   cp[k_] = (uint8_t)idx;
                   zp[k_] = mz.u;
                   ip[k_] = (int16_t)id;
+              }
+              x += n_; pi += n_;
+              continue;
+          }
+          if (veil) {
+              /* routine 224 (below) alone: smoke, shadows, window glass.  Of a puff's square most is
+                 strength 0, nothing: looked at first, before any question of depth. */
+              for (int k_ = 0; k_ < n_; k_++, iz += diz, ui += dui, vi += dvi) {
+                  int tu = ui >> 16, tv = vi >> 16;
+                  if ((tu | tv) & ~255) {
+                      tu = tu < 0 ? 0 : tu > 255 ? 255 : tu;
+                      tv = tv < 0 ? 0 : tv > 255 ? 255 : tv;
+                  }
+                  const long o = (long)tv * 256 + tu;
+                  if (o >= avail) continue;
+                  const int strength = page[o];
+                  if (!strength) continue;
+                  const float mine = iz * zbias, there = zb[pi + k_];
+                  if (!(mine > there * 2.0f) && !depth_keep(mine, there, idb[pi + k_], id, cm, sprite, tie, py, gvy, eh)) continue;
+                  fb[pi + k_] = g_smg[(strength >= g_smg_rows ? g_smg_rows - 1 : strength) * 256 + fb[pi + k_]];
               }
               x += n_; pi += n_;
               continue;
@@ -1580,18 +1609,63 @@ typedef struct {
        depths (it has nothing else to do while the first triangles are being
        worked out): 1 = asked for, 2 = done */
     SDL_atomic_t before;
+    SDL_atomic_t band, banded;           /* ESP32-P4: bands of it taken, and made (clear_band) */
     SDL_atomic_t show;                   /* MISTER: a finished picture to hand over first (mister_show_later) */
     float yaw, pitch, roll, focal_x, focal_y;
     const sky *backdrop;
+    int owed;                            /* ESP32-P4: all is filled, but the helper has not said so yet (helper_collect) */
 } tri_helper;
 
-static void frame_clear(float yaw, float pitch, float roll, const sky *s, float focal_x, float focal_y)
+/* ESP32-P4: the helper's "done" of the last list.  When every lane is filled the picture can go on
+   at once; the helper, which may have been put aside for the sound or the display just then, need
+   only have said so by the time the next list begins.  (Waiting for it was a tenth of the time.) */
+static void helper_collect(tri_helper *h)
 {
-    sky_paint(yaw, pitch, roll, s, focal_x, focal_y);
+    if (h->owed) { SDL_SemWait(h->done); h->owed = 0; }
+}
+
+static void frame_clear_rows(float yaw, float pitch, float roll, const sky *s, float focal_x, float focal_y, int y_from, int y_to)
+{
+    sky_paint(yaw, pitch, roll, s, focal_x, focal_y, y_from, y_to);
     /* (whose a pixel is, idb, is only ever read where something is drawn already -- a depth is
        there -- so it is not cleared: half the clearing) */
-    memset(zb, 0, sizeof(float) * (size_t)(FB_W * FB_H));
+#ifdef OS_ESP32
+    /* (a quarter of a megabyte in PSRAM: the chip's own memset takes two milliseconds) */
+    {
+        float *z = zb + (size_t)y_from * FB_W, *const end = zb + (size_t)y_to * FB_W;
+        for (; z + 16 <= end; z += 16) {
+            z[0] = z[1] = z[2] = z[3] = z[4] = z[5] = z[6] = z[7] = 0.0f;
+            z[8] = z[9] = z[10] = z[11] = z[12] = z[13] = z[14] = z[15] = 0.0f;
+            __asm__ volatile("" : : : "memory");             /* (not turned into a memset again) */
+        }
+        while (z < end) *z++ = 0.0f;
+    }
+#else
+    memset(zb + (size_t)y_from * FB_W, 0, sizeof(float) * (size_t)(y_to - y_from) * FB_W);
+#endif
 }
+static void frame_clear(float yaw, float pitch, float roll, const sky *s, float focal_x, float focal_y)
+{
+    frame_clear_rows(yaw, pitch, roll, s, focal_x, focal_y, 0, FB_H);
+}
+#ifdef OS_ESP32
+/* ESP32-P4: the backdrop and the clearing in eight bands of rows, each made by whichever thread
+   comes for it: the helper's core has the last picture to show just then, and this thread stood
+   waiting for up to four milliseconds.  1 = made one (the last one made sets `before` to 2). */
+#define CLEAR_BANDS 8
+static int clear_band(tri_helper *h)
+{
+    if (SDL_AtomicGet(&h->band) >= CLEAR_BANDS) return 0;
+    SDL_ESP_HoldCore();
+    const int b = SDL_AtomicAdd(&h->band, 1);
+    if (b < CLEAR_BANDS) {
+        frame_clear_rows(h->yaw, h->pitch, h->roll, h->backdrop, h->focal_x, h->focal_y, FB_H * b / CLEAR_BANDS, FB_H * (b + 1) / CLEAR_BANDS);
+        if (SDL_AtomicAdd(&h->banded, 1) == CLEAR_BANDS - 1) SDL_AtomicSet(&h->before, 2);
+    }
+    SDL_ESP_ReleaseCore();
+    return b < CLEAR_BANDS;
+}
+#endif
 
 /*
  * Some of the lanes, if there is any to do: 1 = did some.  The lanes that are
@@ -1601,6 +1675,9 @@ static void frame_clear(float yaw, float pitch, float roll, const sky *s, float 
  * once both threads are at it each takes two, and one that runs out takes
  * what the other lets go of between its turns.
  */
+#ifdef OS_ESP32
+static int lane_turn(tri_helper *h, int counted, int most, int n, int least);
+#endif
 static int lane_work(tri_helper *h, int counted, int most)
 {
     const int n = SDL_AtomicGet(&h->listed);
@@ -1610,6 +1687,18 @@ static int lane_work(tri_helper *h, int counted, int most)
         if (at < least) least = at;
     }
     if (least >= n) return 0;
+#ifdef OS_ESP32
+    /* ESP32-P4: the helper shares its core with the display and the sound; put aside for them with
+       lanes locked, it let this thread wait for milliseconds (an eighth of a picture's time) */
+    SDL_ESP_HoldCore();
+    const int did = lane_turn(h, counted, most, n, least);
+    SDL_ESP_ReleaseCore();
+    return did;
+}
+
+static int lane_turn(tri_helper *h, int counted, int most, int n, int least)
+{
+#endif
     for (int pass = 0; pass < 2; pass++) {               /* first the ones furthest behind, then any */
         int got[LANES], ngot = 0, from = -1;
         unsigned rows = 0;
@@ -1655,8 +1744,13 @@ static int tri_helper_run(void *arg)
         if (!SDL_AtomicGet(&h->busy)) continue;
         Uint64 t0_ = SDL_GetPerformanceCounter();
         if (SDL_AtomicGet(&h->before) == 1) {
+#ifdef OS_ESP32
+            while (clear_band(h)) { }
+            while (SDL_AtomicGet(&h->before) == 1) SDL_CPUPauseInstruction();      /* (the other thread's last band) */
+#else
             frame_clear(h->yaw, h->pitch, h->roll, h->backdrop, h->focal_x, h->focal_y);
             SDL_AtomicSet(&h->before, 2);
+#endif
         }
         g_helper_time[0] += SDL_GetPerformanceCounter() - t0_;
         for (;;) {
@@ -1699,6 +1793,7 @@ static void raster_flush(void)
         g_tri_n = 0;
         return;
     }
+    helper_collect(h);
     if (!SDL_AtomicGet(&h->busy)) return;                /* nothing was listed, nothing asked for */
 #ifdef MISTER_HYBRID
     mister_stat[0] += g_tri_n; for (int k = 0; k < g_lanes; k++) mister_stat[1] += SDL_AtomicGet(&h->at[k]) * 8 / g_lanes;
@@ -1707,6 +1802,9 @@ static void raster_flush(void)
     SDL_AtomicSet(&h->listed, g_tri_n);
     SDL_AtomicSet(&h->closed, 1);
     SDL_SemPost(h->wake);
+#ifdef OS_ESP32
+    while (SDL_AtomicGet(&h->before) == 1 && clear_band(h)) { }
+#endif
     while (SDL_AtomicGet(&h->before) == 1) SDL_CPUPauseInstruction();
     while (!lanes_done(h))
         if (!lane_work(h, 1, (g_lanes + 1) / 2)) { SDL_CPUPauseInstruction();
@@ -1714,7 +1812,11 @@ static void raster_flush(void)
             mister_stat[3]++;
 #endif
         }
+#ifdef OS_ESP32
+    h->owed = 1;
+#else
     SDL_SemWait(h->done);
+#endif
     g_tri_n = 0;
 }
 
@@ -1725,6 +1827,7 @@ static void raster_list(const tri_job *j)
     g_tri[g_tri_n++] = *j;
     tri_helper *h = tri_helper_get();
     if (!h) return;
+    helper_collect(h);
     if (!SDL_AtomicGet(&h->busy)) {                      /* the first of a list: the helper starts */
         h->list = g_tri;
         SDL_AtomicSet(&h->listed, 0);
@@ -2436,6 +2539,7 @@ static void render_scene(const camera *cam, const sky *s)
         const int want = getenv("OS_LANES") ? atoi(getenv("OS_LANES")) : 4;
         g_lanes = (want == 2 || want == 3 || want == 8) ? want : 4;
         tri_helper *h = tri_helper_get();
+        if (h) helper_collect(h);
         if (h && !SDL_AtomicGet(&h->busy)) {
             sky_ready(s);
             h->yaw = cam->yaw; h->pitch = cam->pitch; h->roll = cam->roll;
@@ -2444,6 +2548,8 @@ static void render_scene(const camera *cam, const sky *s)
             SDL_AtomicSet(&h->listed, 0);
             SDL_AtomicSet(&h->closed, 0);
             for (int k = 0; k < LANES; k++) SDL_AtomicSet(&h->at[k], 0);
+            SDL_AtomicSet(&h->band, 0);
+            SDL_AtomicSet(&h->banded, 0);
             SDL_AtomicSet(&h->before, 1);
             SDL_AtomicSet(&h->busy, 1);
             SDL_SemPost(h->wake);
@@ -2845,11 +2951,12 @@ static int track_under(float x, float y, int want_height, float *out)
                     if (f < 0) continue;
                     int nc = mm->ncorner[f], pos = 0, neg = 0, ok = 1;
                     for (int j = 0; j < nc; j++) {
-                        int va = mm->idx[f][j], vb = mm->idx[f][(j + 1) % nc];
+                        int va = mm->idx[f][j], vb = mm->idx[f][j + 1 == nc ? 0 : j + 1];
                         if (va < 0 || vb < 0) { ok = 0; break; }
                         const vec3 *a = &mm->vert[va], *b = &mm->vert[vb];
                         float cr = (b->x - a->x) * (lz - a->z) - (b->z - a->z) * (lx - a->x);
                         if (cr > 0) pos++; else if (cr < 0) neg++;
+                        if (pos && neg) break;               /* (outside, whatever the other edges say) */
                     }
                     if (!ok || (pos && neg)) continue;
                     g_under_obj = o;
@@ -10470,7 +10577,7 @@ void s2m_draw(const s2m_item *it, int n, const s2m_cam *cm, int room)
     /* with the room (0x753e8): its backdrop, then it, then the objects */
     const scene *keep_scene = g_scene;
     if (room && g_s2m_have_sky) {
-        sky_paint(cam.yaw, cam.pitch, cam.roll, &g_s2m_sky, g_focal_x, g_focal_y);
+        sky_paint(cam.yaw, cam.pitch, cam.roll, &g_s2m_sky, g_focal_x, g_focal_y, 0, FB_H);
     }
     view_setup(&cam);
     g_tri_listing = 1;
@@ -11356,9 +11463,17 @@ static int session(int argc, char **argv)
 #endif
     float base_pitch = -0.10f;
 
+#ifdef OS_ESP32
+    /* (the size stays as it is here; the picture and whose each pixel is in the fast RAM, the depths, twice
+       as much, in PSRAM) */
+    fb  = os_fast_malloc(0, sizeof *fb * (size_t)(FB_W * FB_H));
+    idb = os_fast_malloc(1, sizeof(int16_t) * (size_t)(FB_W * FB_H));
+    zb  = malloc(sizeof(float) * (size_t)(FB_W * FB_H));
+#else
     fb  = malloc(sizeof *fb       * FB_MAXW * (FB_MAXH + TALL_ROWS));     /* (the biggest: the size can change as it runs) */
     zb  = malloc(sizeof(float)    * FB_MAXW * (FB_MAXH + TALL_ROWS));
     idb = malloc(sizeof(int16_t)  * FB_MAXW * (FB_MAXH + TALL_ROWS));
+#endif
     if (g_s == 2 && (!fb || !zb || !idb)) res_fail("no memory for the bigger picture");
 
     /* OS_WALLCHECK=1: for every wall segment, is the track really there just

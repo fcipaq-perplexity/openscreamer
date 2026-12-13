@@ -5,7 +5,7 @@ a MiSTer hybrid core (game on the ARM, FPGA for 15 kHz video / audio / input / F
 
 **This file is the summary. `docs/NOTES.md` is the full record** (this file as it stood
 on 2026-10-12, before compaction): every address, proof, measurement and dead end, in
-sections numbered 1–32. **Before working on an area, read its section there** (the index
+sections numbered 1–33. **Before working on an area, read its section there** (the index
 below gives the numbers). New findings: detail into `docs/NOTES.md`, one line here.
 
 ---
@@ -239,6 +239,7 @@ MODELOG TILTCHECK STACKED DOPPLERLOG INTRO_LOG`.
 | 30 | the audit | DETAIL = far plane (27808 / 27808 / 43808; ULTRA is the port's); `track_under` = first face in the game's order; running order; lop-sided skid; smoke; props tilt; carpets and same-place objects; HMI mixer read (no filter in it) |
 | 31 | loading, controls | loading screen; `CONTROLS.CFG`; controller layout (port's own); revving on the grid |
 | 32 | music | HMI player in STARTL + `fmmidi.com` from `HMIMDRV.386` → OPL2 register writes; nine voices |
+| 33 | ESP32-P4 | `esp32p4/` (its README); the jerkiness was the sound, not the turned picture: FM chip in blocks, the voices' own lock, own DMA lists; 9 -> 29 pictures a second |
 
 ## Hard-won rules — do not rediscover
 

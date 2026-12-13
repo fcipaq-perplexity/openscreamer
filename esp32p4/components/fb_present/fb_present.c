@@ -9,7 +9,9 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_mipi_dsi.h"
 #include "driver/ppa.h"
-#include "esp_async_memcpy.h"
+#include "esp_private/gdma.h"
+#include "hal/dma_types.h"
+#include "soc/ext_mem_defs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -308,6 +310,11 @@ static uint32_t s_row_off[CPU_TAB_MAX], s_col_off[CPU_TAB_MAX];
    screen colours) and spread out by s_col_idx (the source row of each panel pixel) */
 static uint16_t s_col_idx[CPU_TAB_MAX];
 static uint16_t s_col565[CPU_TAB_MAX];
+/* the same as runs: how many panel pixels each source row takes, in the panel's order (from
+   source row s_run_first, s_run_dir on); s_run_n 0 = cannot be told so (a row left out, or over 4) */
+static uint8_t s_run[CPU_TAB_MAX];
+static uint32_t s_run_n, s_run_first;
+static int s_run_dir;
 static uint32_t s_cpu_px0, s_cpu_py0, s_cpu_pw, s_cpu_ph;
 
 /* source column / row for a logical output position */
@@ -338,6 +345,55 @@ static void cpu_scale_tables(void)
     }
 }
 
+static void cpu_scale_runs(void)
+{
+    s_run_n = 0;
+    if ((s.cfg.rotation_cw != 90 && s.cfg.rotation_cw != 270) || s_cpu_pw > CPU_TAB_MAX || s.src_h < 2) {
+        return;
+    }
+    const int dir = s.cfg.rotation_cw == 270 ? 1 : -1;
+    uint32_t n = 0;
+    s_run[0] = 1;
+    for (uint32_t i = 1; i < s_cpu_pw; i++) {
+        const int d = (int)s_col_idx[i] - (int)s_col_idx[i - 1];
+        if (d == 0) {
+            if (++s_run[n] > 4) {
+                return;
+            }
+        } else if (d == dir) {
+            s_run[++n] = 1;
+        } else {
+            return;
+        }
+    }
+    s_run_first = s_col_idx[0];
+    s_run_dir = dir;
+    s_run_n = n + 1;
+}
+
+/* A turned panel's row: source column `src` (its row 0) in screen colours, each source row as
+ * many times as s_run says. Four pixels are always written and the next row's go over what was
+ * too many; the last row's are written one by one. */
+static inline void cpu_turned_row(const uint8_t *src, int pitch, uint16_t *d)
+{
+    typedef uint32_t __attribute__((may_alias, aligned(2))) two_t; /* (the P4 writes these in one go) */
+    const uint16_t *lut = s.lut;
+    const int step = s_run_dir * pitch;
+    const uint32_t last = s_run_n - 1;
+    src += (size_t)s_run_first * pitch;
+    for (uint32_t j = 0; j < last; j++, src += step) {
+        uint32_t c = lut[*src];
+        c |= c << 16;
+        ((two_t *)d)[0] = c;
+        ((two_t *)d)[1] = c;
+        d += s_run[j];
+    }
+    const uint16_t c = lut[*src];
+    for (uint32_t k = 0; k < s_run[last]; k++) {
+        d[k] = c;
+    }
+}
+
 /* One panel row's output pixels (pw of them) from source row/column offset `off`. */
 static inline void cpu_scale_row(const uint8_t *pixels, uint32_t i, uint16_t *d, uint32_t pw)
 {
@@ -355,109 +411,193 @@ static inline void cpu_scale_row(const uint8_t *pixels, uint32_t i, uint16_t *d,
     }
 }
 
-/* DMA copies of whole panel rows from internal RAM into the frame buffer: the CPU
- * writes the frame into fast internal strips, the DMA moves them to PSRAM while
- * the next strip is made (written straight into PSRAM by the CPU, a picture took
- * 17 ms on the handheld: every write first fetched its cache line). */
-#define DMA_STRIP_ROWS 16
-static void wait_strip(int b);
-static async_memcpy_handle_t s_mcp;
-static bool s_dma_ok; /* the strips and the geometry allow it (cpu_scale_tables) */
+/* DMA copies of panel rows from internal RAM into the frame buffer: the CPU writes the
+ * rows into fast internal strips, the DMA moves them to PSRAM while the next strip is made
+ * (written straight into PSRAM by the CPU, a picture took 17 ms on the handheld: every write
+ * first fetched its cache line).
+ *
+ * The DMA is given its lists of rows directly, not through esp_async_memcpy, which makes and
+ * frees such a list for every copy (3.4 ms of a picture). One entry is one panel row, and a row
+ * that is the same as the one before is the same memory once more: only the rows that differ
+ * (one per source column) are made at all. Nor are the black borders copied, but for what it
+ * takes to begin and end on a whole DMA burst. */
+#define DMA_STRIP_ROWS 16              /* whole panel rows a strip has room for (strips_reserve) */
+#define DMA_LIST_MAX 64                /* panel rows in one list */
+#define DMA_NC(p) ((dma_descriptor_align8_t *)((uintptr_t)(p) + SOC_NON_CACHEABLE_OFFSET)) /* past the cache */
+static gdma_channel_handle_t s_dma_tx, s_dma_rx;
+static SemaphoreHandle_t s_dma_idle;   /* taken while a list is being copied */
+static dma_descriptor_align8_t *s_dma_list[NUM_STRIP_BUFS][2]; /* [strip][0 = from, 1 = to] */
+static size_t s_dma_burst;
+static uint32_t s_dma_x0, s_dma_w;     /* the panel columns copied */
+static bool s_dma_ok;                  /* the strips and the geometry allow it (cpu_scale_dma_check) */
 
-static bool IRAM_ATTR on_copy_done(async_memcpy_handle_t mcp, async_memcpy_event_t *event, void *arg)
+static bool IRAM_ATTR on_copy_done(gdma_channel_handle_t chan, gdma_event_data_t *event, void *arg)
 {
     BaseType_t woken = pdFALSE;
-    xSemaphoreGiveFromISR(s.strip_free[(uintptr_t)arg], &woken);
+    xSemaphoreGiveFromISR(s_dma_idle, &woken);
     return woken == pdTRUE;
+}
+
+static esp_err_t dma_init(void)
+{
+    s_dma_idle = xSemaphoreCreateBinary();
+    ESP_RETURN_ON_FALSE(s_dma_idle, ESP_ERR_NO_MEM, TAG, "DMA semaphore");
+    xSemaphoreGive(s_dma_idle);
+    /* (whole cache lines of their own: they are written past the cache) */
+    const size_t bytes = (DMA_LIST_MAX * sizeof(dma_descriptor_align8_t) + 127) & ~(size_t)127;
+    for (int i = 0; i < NUM_STRIP_BUFS * 2; i++) {
+        dma_descriptor_align8_t *d = heap_caps_aligned_calloc(128, 1, bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+        ESP_RETURN_ON_FALSE(d, ESP_ERR_NO_MEM, TAG, "DMA lists");
+        esp_cache_msync(d, bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
+        s_dma_list[i / 2][i % 2] = d;
+    }
+    const gdma_channel_alloc_config_t cc = {0};
+    ESP_RETURN_ON_ERROR(gdma_new_axi_channel(&cc, &s_dma_tx, &s_dma_rx), TAG, "DMA channels");
+    gdma_trigger_t trig = GDMA_MAKE_TRIGGER(GDMA_TRIG_PERIPH_M2M, 0);
+    uint32_t free_ids = 0;
+    gdma_get_free_m2m_trig_id_mask(s_dma_tx, &free_ids);
+    ESP_RETURN_ON_FALSE(free_ids, ESP_ERR_NOT_FOUND, TAG, "no free DMA trigger");
+    trig.instance_id = __builtin_ctz(free_ids);
+    ESP_RETURN_ON_ERROR(gdma_connect(s_dma_rx, trig), TAG, "DMA rx");
+    ESP_RETURN_ON_ERROR(gdma_connect(s_dma_tx, trig), TAG, "DMA tx");
+    const gdma_strategy_config_t strategy = { .owner_check = false, .auto_update_desc = false, .eof_till_data_popped = true };
+    gdma_apply_strategy(s_dma_tx, &strategy);
+    gdma_apply_strategy(s_dma_rx, &strategy);
+    /* a panel row is one entry: it must begin on a burst in memory, whatever row it is */
+    const size_t row_bytes = (size_t)s.cfg.panel_w * sizeof(uint16_t);
+    s_dma_burst = 64;
+    while (row_bytes % s_dma_burst) {
+        s_dma_burst /= 2;
+    }
+    ESP_RETURN_ON_FALSE(s_dma_burst >= 16, ESP_ERR_NOT_SUPPORTED, TAG, "panel rows of %u bytes", (unsigned)row_bytes);
+    const gdma_transfer_config_t tc = { .max_data_burst_size = s_dma_burst, .access_ext_mem = true };
+    ESP_RETURN_ON_ERROR(gdma_config_transfer(s_dma_tx, &tc), TAG, "DMA tx bursts");
+    ESP_RETURN_ON_ERROR(gdma_config_transfer(s_dma_rx, &tc), TAG, "DMA rx bursts");
+    gdma_rx_event_callbacks_t cbs = { .on_recv_eof = on_copy_done };
+    return gdma_register_rx_event_callbacks(s_dma_rx, &cbs, NULL);
 }
 
 static void cpu_scale_dma_check(void)
 {
-    const size_t row_bytes = (size_t)s.cfg.panel_w * sizeof(uint16_t);
-    const size_t strip_bytes = row_bytes * DMA_STRIP_ROWS;
-    s_dma_ok = s_mcp && s.strip_free[0] && s.strip_free[1] && s_cpu_ph % 8 == 0 &&
-               ((size_t)s_cpu_py0 * row_bytes) % 128 == 0 && (row_bytes * 8) % 128 == 0 &&
-               ((uintptr_t)s.fb[0] % 128) == 0 && ((uintptr_t)s.fb[1] % 128) == 0 && strips_reserve(strip_bytes);
+    const uint32_t step = s_dma_burst / sizeof(uint16_t), W = s.cfg.panel_w;
+    s_dma_ok = s_dma_burst && ((uintptr_t)s.fb[0] % 128) == 0 && ((uintptr_t)s.fb[1] % 128) == 0 &&
+               s_cpu_pw <= CPU_TAB_MAX && s_cpu_ph <= CPU_TAB_MAX &&
+               strips_reserve((size_t)W * sizeof(uint16_t) * DMA_STRIP_ROWS);
     if (s_dma_ok) {
-        /* the strips' rows outside the picture stay black: cleared once here */
+        s_dma_x0 = s_cpu_px0 / step * step;
+        s_dma_w = (s_cpu_px0 + s_cpu_pw + step - 1) / step * step - s_dma_x0; /* (the panel's row ends on a burst too) */
+        s_dma_ok = s_dma_w * sizeof(uint16_t) <= DMA_DESCRIPTOR_BUFFER_MAX_SIZE;
+        /* the strips' columns outside the picture stay black: cleared once here */
         for (int i = 0; i < NUM_STRIP_BUFS; i++) {
-            memset(s.strip[i], 0, strip_bytes);
+            memset(s.strip[i], 0, s.strip_size);
         }
+    }
+    if (!s_dma_ok) {
+        ESP_LOGW(TAG, "no DMA for this picture: burst %u, frame buffers %p %p, strips of %u bytes", (unsigned)s_dma_burst,
+                 s.fb[0], s.fb[1], (unsigned)s.strip_size);
     }
     ESP_LOGI(TAG, "CPU scaling %s", s_dma_ok ? "through internal strips + DMA" : "straight into the frame buffer");
 }
 
+/* one panel row of the picture, from source column (turned) or row `s_row_off[i]` */
+static inline void cpu_make_row(const fbp_frame_t *f, uint32_t i, uint16_t *d, bool turned)
+{
+    if (!turned) {
+        cpu_scale_row(f->pixels, i, d, s_cpu_pw);
+    } else if (s_run_n) {
+        cpu_turned_row(f->pixels + s_row_off[i], (int)f->pitch, d);
+    } else {
+        /* the column once, in screen colours, then spread over the row */
+        const uint16_t *lut = s.lut;
+        const uint8_t *src = f->pixels + s_row_off[i];
+        for (uint32_t j = 0; j < s.src_h; j++, src += f->pitch) {
+            s_col565[j] = lut[*src];
+        }
+        for (uint32_t k = 0; k < s_cpu_pw; k++) {
+            d[k] = s_col565[s_col_idx[k]];
+        }
+    }
+}
+
 static esp_err_t present_cpu_scale_dma(const fbp_frame_t *f, uint16_t *back, uint64_t *wait_us)
 {
-    const uint32_t W = s.cfg.panel_w;
-    const uint32_t pw = s_cpu_pw < CPU_TAB_MAX ? s_cpu_pw : CPU_TAB_MAX;
-    const uint32_t ph = s_cpu_ph < CPU_TAB_MAX ? s_cpu_ph : CPU_TAB_MAX;
-    const uint16_t *lut = s.lut;
+    const uint32_t W = s.cfg.panel_w, ph = s_cpu_ph, w = s_dma_w;
     const bool turned = (s.cfg.rotation_cw == 90 || s.cfg.rotation_cw == 270) && s.src_h <= CPU_TAB_MAX;
-    const uint16_t *last = NULL; /* the panel row made last (its strip may already be on its way: read only) */
+    const uint32_t room = s.strip_size / (w * sizeof(uint16_t));
+    const uint32_t bytes = w * sizeof(uint16_t);
+    uint16_t *const first = back + (size_t)s_cpu_py0 * W;
+    const size_t area = (size_t)ph * W * sizeof(uint16_t);
     /* no dirty cache lines of the frame buffer may be written back over the DMA's rows later */
-    esp_cache_msync(back + (size_t)s_cpu_py0 * W, (size_t)ph * W * sizeof(uint16_t),
-                    ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+    esp_cache_msync(first, area, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+    int64_t t0;
     int b = 0;
-    for (uint32_t y = 0; y < ph; y += DMA_STRIP_ROWS, b ^= 1) {
-        const uint32_t rows = ph - y < DMA_STRIP_ROWS ? ph - y : DMA_STRIP_ROWS;
-        int64_t t0 = esp_timer_get_time();
-        wait_strip(b);
-        *wait_us += esp_timer_get_time() - t0;
+    for (uint32_t i = 0; i < ph; b ^= 1) {
+        /* (strip b is free: the copy waited for below is the one before last) */
         uint16_t *strip = s.strip[b];
-        if (turned) {
-            for (uint32_t r = 0; r < rows; r++) {
-                const uint32_t i = y + r;
-                uint16_t *d = strip + (size_t)r * W + s_cpu_px0;
-                if (i > 0 && s_row_off[i] == s_row_off[i - 1]) {
-                    memcpy(d, last, pw * sizeof(uint16_t)); /* the same source column again */
-                } else {
-                    /* the column once, in screen colours, then spread over the row */
-                    const uint8_t *src = f->pixels + s_row_off[i];
-                    const uint32_t pitch = f->pitch, h = s.src_h;
-                    for (uint32_t j = 0; j < h; j++) {
-                        s_col565[j] = lut[src[(size_t)j * pitch]];
-                    }
-                    uint32_t k = 0;
-                    for (; k + 4 <= pw; k += 4) {
-                        d[k] = s_col565[s_col_idx[k]];
-                        d[k + 1] = s_col565[s_col_idx[k + 1]];
-                        d[k + 2] = s_col565[s_col_idx[k + 2]];
-                        d[k + 3] = s_col565[s_col_idx[k + 3]];
-                    }
-                    for (; k < pw; k++) {
-                        d[k] = s_col565[s_col_idx[k]];
-                    }
+        dma_descriptor_align8_t *from = DMA_NC(s_dma_list[b][0]), *to = DMA_NC(s_dma_list[b][1]);
+        uint32_t made = 0, n = 0;
+        for (; i < ph && n < DMA_LIST_MAX; i++, n++) {
+            if (n == 0 || s_row_off[i] != s_row_off[i - 1]) {
+                if (made == room) {
+                    break;
                 }
-                last = d;
+                cpu_make_row(f, i, strip + (size_t)made * w + (s_cpu_px0 - s_dma_x0), turned);
+                made++;
             }
-        } else {
-            for (uint32_t r = 0; r < rows; r++) {
-                cpu_scale_row(f->pixels, y + r, strip + (size_t)r * W + s_cpu_px0, pw);
-            }
+            from[n] = (dma_descriptor_align8_t) {
+                .dw0 = { .size = bytes, .length = bytes, .owner = DMA_DESCRIPTOR_BUFFER_OWNER_DMA },
+                .buffer = strip + (size_t)(made - 1) * w,
+                .next = s_dma_list[b][0] + n + 1,
+            };
+            to[n] = (dma_descriptor_align8_t) {
+                .dw0 = { .size = bytes, .length = bytes, .owner = DMA_DESCRIPTOR_BUFFER_OWNER_DMA },
+                .buffer = first + (size_t)i * W + s_dma_x0,
+                .next = s_dma_list[b][1] + n + 1,
+            };
         }
-        if (y + rows >= ph) {
+        from[n - 1].dw0.suc_eof = 1; /* the end */
+        from[n - 1].next = NULL;
+        to[n - 1].next = NULL;
+        esp_cache_msync(strip, (size_t)made * bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+        if (i >= ph) {
             xSemaphoreGive(s.src_free); /* the source is no longer read */
         }
-        esp_err_t err = esp_async_memcpy(s_mcp, back + (size_t)(s_cpu_py0 + y) * W, strip,
-                                         (size_t)rows * W * sizeof(uint16_t), on_copy_done, (void *)(uintptr_t)b);
-        if (err != ESP_OK) {
-            xSemaphoreGive(s.strip_free[b]);
-            ESP_LOGE(TAG, "DMA copy: %s; CPU scaling straight into the frame buffer from now on",
-                     esp_err_to_name(err));
-            s_dma_ok = false;
-            return err;
+        t0 = esp_timer_get_time();
+        const bool idle = xSemaphoreTake(s_dma_idle, pdMS_TO_TICKS(100)) == pdTRUE;
+        *wait_us += esp_timer_get_time() - t0;
+        if (!idle) {
+            goto stalled;
         }
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        gdma_start(s_dma_rx, (intptr_t)s_dma_list[b][1]);
+        gdma_start(s_dma_tx, (intptr_t)s_dma_list[b][0]);
     }
-    int64_t t0 = esp_timer_get_time();
-    for (int i = 0; i < NUM_STRIP_BUFS; i++) {
-        wait_strip(i);
+    t0 = esp_timer_get_time();
+    if (xSemaphoreTake(s_dma_idle, pdMS_TO_TICKS(100)) != pdTRUE) {
+        goto stalled;
     }
-    for (int i = 0; i < NUM_STRIP_BUFS; i++) {
-        xSemaphoreGive(s.strip_free[i]);
-    }
+    xSemaphoreGive(s_dma_idle);
     *wait_us += esp_timer_get_time() - t0;
+    /* what the CPU reads there next (the overlay) comes from memory */
+    esp_cache_msync(first, area, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
     return ESP_OK;
+
+stalled:
+    {
+        /* both channels from the start again, and this picture by the CPU; for good if it goes on */
+        static int stalls;
+        stalls++;
+        gdma_stop(s_dma_tx);
+        gdma_stop(s_dma_rx);
+        gdma_reset(s_dma_tx);
+        gdma_reset(s_dma_rx);
+        xSemaphoreTake(s_dma_idle, 0);
+        xSemaphoreGive(s_dma_idle);
+        s_dma_ok = stalls < 5;
+        ESP_LOGE(TAG, "a DMA copy did not complete within 0.1 s (%d so far)%s", stalls,
+                 s_dma_ok ? "" : "; CPU scaling straight into the frame buffer from now on");
+    }
+    return ESP_ERR_TIMEOUT;
 }
 
 static void present_cpu_scale(const fbp_frame_t *f, uint16_t *back)
@@ -580,6 +720,7 @@ static esp_err_t configure_source(uint32_t w, uint32_t h)
     s.src_h = h;
     if (mode == FBP_MODE_CPU_SCALE) {
         cpu_scale_tables();
+        cpu_scale_runs();
         cpu_scale_dma_check();
     }
     clear_frame_buffers();
@@ -650,12 +791,9 @@ esp_err_t fbp_init(const fbp_config_t *cfg)
     if (cfg->rotation_cw != 0 && s.strip_free[0]) {
         /* a turned panel is scaled by the CPU (FBP_MODE_CPU_SCALE): its strips go to the frame
            buffer by DMA; strips of whole panel rows taken now, while internal RAM is free */
-        async_memcpy_config_t mc = ASYNC_MEMCPY_DEFAULT_CONFIG();
-        mc.backlog = 4;
-        mc.dma_burst_size = 64;
-        if (esp_async_memcpy_install_gdma_axi(&mc, &s_mcp) != ESP_OK) {
+        if (dma_init() != ESP_OK) {
             ESP_LOGW(TAG, "no DMA for copies: CPU scaling will write the frame buffer itself");
-            s_mcp = NULL;
+            s_dma_burst = 0;
         } else if (!strips_reserve((size_t)cfg->panel_w * sizeof(uint16_t) * DMA_STRIP_ROWS)) {
             ESP_LOGW(TAG, "could not reserve strip buffers for DMA copies");
         }

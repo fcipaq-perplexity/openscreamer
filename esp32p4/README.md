@@ -51,7 +51,8 @@ loads, until its first picture.
 
 **Switches without a new build:** `/sdcard/openscreamer/env.txt`, one `NAME=VALUE` a line
 (`#` starts a comment), read at every start: the port's environment switches, e.g.
-`OS_NOMUSIC=1` (no FM music), `OS_NOSOUND=1`, `OS_FRAMELOG=1`.
+`OS_NOMUSIC=1` (no FM music), `OS_NOSOUND=1`, `OS_FRAMELOG=1`; `OS_ARGS=build/dec/MAP1 1` adds
+to the port's command line (here: straight into a race on track 1).
 
 ## Controls
 
@@ -100,18 +101,24 @@ is used. Axes / inversion: menuconfig "Pico Held 2 board".
 - **Screamer 2's 8 MB block** is taken when a part first needs it (`s2_mem_ready`), not kept
   for good: the port's zeroed statics are 12.6 MB of the 32 MB PSRAM.
 - **Sound:** `SDL_OpenAudio`'s callback runs in a task on core 1 (44.1 kHz stereo blocks of
-  1024 frames) into `board_audio_write`; the FM music is Nuked OPL3, in software. Every 10 s
-  the log says what share of the core the mixing takes (`sound: mixing takes N %`).
-- **Core 1's priorities:** battery 8, presenter 6, TinyUSB / console / buttons 5, sound and the
-  triangle helper 4 (they take turns): the picture and the USB console never wait for the
-  sound.
+  1024 frames) into `board_audio_write`; the FM music is Nuked OPL3, in software, made in blocks
+  (`port/src/nuked/opl3_blocks.c`: the same samples to the bit, several times as fast;
+  `tools/test_opl3_blocks.c` compares the two). Every 10 s the log says what share of the core
+  the mixing takes (`sound: mixing takes N %`; about 25 %, over 100 % the sound has gaps).
+- **Core 1's priorities:** battery 8, presenter 6, TinyUSB / console / buttons / sound 5, the
+  triangle helper 4: it takes what the others leave, and core 0 fills the rest itself.
+- **Turned panel:** the presenter makes one row per source column in internal RAM and a DMA list
+  copies it to PSRAM, a doubled row being the same memory twice.
+- **Internal RAM:** the race's picture and "whose pixel" buffers are set aside at the start
+  (`sdl_esp_reserve`); the port's own memory and the game thread's stack are PSRAM.
 - **Threads:** the race's second triangle-filling thread runs on core 1 (menuconfig
   "Second core helps filling triangles").
 - **exit()** is wrapped (`main/os_exit.c`): quitting switches the device off; missing game
   files show the SD card picture; another error restarts (with diagnostics on, after
   waiting up to 60 s for a terminal to read the log).
 
-port/src is changed only behind `OS_ESP32` (the picture's hand-over, the statics' ends, no
+port/src is changed behind `OS_ESP32`, but for the voices' own lock in `sound.c` and smoke's own
+loop in `raster_job`, which every build has (the picture's hand-over, the statics' ends, no
 program path, newlib's cookie-stream seek type, Screamer 2's block on demand).
 
 ## Diagnostics
@@ -120,10 +127,14 @@ menuconfig → OpenScreamer ESP32-P4:
 
 - **Diagnostics:** stall monitor (no picture for 3 s: game / presenter state and where core 0
   is executing), presenter frame rate and timings every 10 s, button events in the log.
-- **CPU profiler:** core 0's PC sampled every tick; `tools/prof_report.py monitor.log
+- **CPU profiler:** one core's PC sampled every tick (menuconfig picks the core); `tools/prof_report.py monitor.log
   build_<board>/openscreamer_esp32p4.elf` summarises it.
 - **Port switches:** environment variables for the port, e.g. `OS_FRAMELOG=1` (frames a
   second and the port's work per picture), `OS_NOSOUND=1`.
+- **The dev board as a Pico Held:** menuconfig → ESP32-P4 Function EV Board: "Turn the picture"
+  = 90 and "Mix the sound without playing it" give it the handheld's work. Measure with
+  `OS_NOINTRO=1;OS_FRAMELOG=1;OS_DRIVE_DEMO=1500;OS_ARGS=build/dec/MAP1 1`: the robot drives the
+  same 1500 pictures every time (set the home directory to a scratch one: it can write records).
 
 Crashes: the core dump goes to the `coredump` partition and the next boot prints a summary;
 decode the `CRASH-ADDR` values with
@@ -131,8 +142,7 @@ decode the `CRASH-ADDR` values with
 
 ## Open questions, to measure on the hardware
 
-- Frame rate of a race at 320x200: the race's triangles are filled in software, with the
-  second core shared with the presenter and the sound.
-- Nuked OPL3's cost on core 1 (Screamer's music); a lighter FM emulation if it does not fit.
-- The sound mixer's `double` sample positions (software doubles on the P4).
+- The Pico Held's own frame rate, in numbers, with the changes of 2026-12-13 (docs/NOTES.md
+  section 33). It "runs really nice" there (Danik); measured was the dev board, turned and with
+  the sound's work: from 9 to 29 pictures a second.
 - 640x400 (the game's high resolution), once 320x200 is measured.

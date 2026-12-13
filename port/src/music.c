@@ -530,6 +530,9 @@ void music_frame(float *left, float *right)
         g_tick_acc += g_tick_rate / RATE;
         while (g_tick_acc >= 1.0f) { g_tick_acc -= 1.0f; song_tick(); }
     }
+#ifdef OS_ESP32
+    fmchip_ahead(g_playing ? (int)((1.0f - g_tick_acc) * RATE / g_tick_rate) : 1 << 20);
+#endif
     /* the chip rings on after a song is stopped, as it did */
     *left = *right = fmchip_frame() * 2.6f * g_volume;
 }

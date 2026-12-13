@@ -50,16 +50,23 @@ typedef struct {
 
 typedef struct {
     const sample *s;
-    double pos, step;
+    int64_t pos;            /* the place in the sample and the step 11025 times a second, 16 bits of */
+    int     step;           /*  fraction: the driver's own numbers (and no doubles: the ESP32-P4 has none) */
     int    loops_left;      /* -1 = for ever */
     float  gain;            /* set by the game per voice: distance */
     float  pan;             /* -1 left .. 0 middle .. +1 right */
     int    serial;          /* identifies this start, so a stale handle does nothing */
+    int    was_swapped;     /* how often it was given another sample (snd_swap) */
 } voice;
 
 static sample g_sample[SND_MAX];
 static int    g_nsample;
 static voice  g_voice[VOICES];
+/* The voices have a lock of their own, held for a moment only.  SDL's (lock(), below) is held
+   while a whole block is mixed, the FM chip's music with it: on the ESP32-P4 that is half of all
+   the time there is, and the game, which sets pitches and volumes many times a picture, stood
+   waiting for it a third of each picture.  The mixer works on a copy of the voices (mix()). */
+static SDL_SpinLock g_voice_lock;
 static int    g_serial = 1;
 static int    g_open;
 static FILE  *g_wav;
@@ -166,26 +173,30 @@ static void mix(int16_t *out, int frames, int cd)
 {
     static float holdl, holdr;
     static int   phase;
+    static voice now[VOICES];
+    SDL_AtomicLock(&g_voice_lock);
+    memcpy(now, g_voice, sizeof now);
+    SDL_AtomicUnlock(&g_voice_lock);
     for (int i = 0; i < frames; i++) {
         if (!(phase++ & 1)) {
             float accl = 0.0f, accr = 0.0f;
             for (int v = 0; v < VOICES; v++) {
-                voice *vo = &g_voice[v];
+                voice *vo = &now[v];
                 const sample *s = vo->s;
                 if (!s) continue;
                 int end = (s->loop && s->loop_len > 0) ? s->loop_start + s->loop_len : s->len;
                 if (end > s->len) end = s->len;
-                if (vo->pos >= (double)end) {
+                if (vo->pos >= (int64_t)end << 16) {
                     if (vo->loops_left == 0) { vo->s = NULL; continue; }
                     if (vo->loops_left > 0) vo->loops_left--;
-                    double start = (s->loop_len > 0) ? (double)s->loop_start : 0.0;
-                    vo->pos = start + (vo->pos - (double)end);
-                    if (vo->pos >= (double)end) vo->pos = start;
+                    const int64_t start = (s->loop_len > 0) ? (int64_t)s->loop_start << 16 : 0;
+                    vo->pos = start + (vo->pos - ((int64_t)end << 16));
+                    if (vo->pos >= (int64_t)end << 16) vo->pos = start;
                 }
-                float x = ((float)s->data[(int)vo->pos] - 128.0f) * s->volume * vo->gain;
+                float x = ((float)s->data[(int)(vo->pos >> 16)] - 128.0f) * s->volume * vo->gain;
                 accl += x * (vo->pan > 0.0f ? 1.0f - vo->pan : 1.0f);
                 accr += x * (vo->pan < 0.0f ? 1.0f + vo->pan : 1.0f);
-                vo->pos += vo->step * 2.0;       /* step is per output frame; this runs every second one */
+                vo->pos += vo->step;
             }
             holdl = accl * g_sfx_gain;
             holdr = accr * g_sfx_gain;
@@ -206,6 +217,14 @@ static void mix(int16_t *out, int frames, int cd)
         out[2 * i] = (int16_t)accl;
         out[2 * i + 1] = (int16_t)accr;
     }
+    /* how far each voice has got -- unless the game has given it something else to play meanwhile */
+    SDL_AtomicLock(&g_voice_lock);
+    for (int v = 0; v < VOICES; v++) {
+        voice *vo = &g_voice[v];
+        if (!vo->s || vo->serial != now[v].serial || vo->was_swapped != now[v].was_swapped) continue;
+        vo->s = now[v].s; vo->pos = now[v].pos; vo->loops_left = now[v].loops_left;
+    }
+    SDL_AtomicUnlock(&g_voice_lock);
 }
 
 /* The device plays 44100 Hz.  MISTER: the core plays 44100, and SDL's own way of making that
@@ -326,8 +345,10 @@ int snd_open(void) { return g_open || g_wav; }
 
 void snd_forget(void)
 {
-    lock();
+    lock();                                 /* (no block is being mixed from the samples) */
+    SDL_AtomicLock(&g_voice_lock);
     memset(g_voice, 0, sizeof g_voice);
+    SDL_AtomicUnlock(&g_voice_lock);
     g_nsample = 0;
     unlock();
 }
@@ -358,7 +379,7 @@ static voice *voice_of(int handle)
 int snd_play(int id)
 {
     if (id < 0 || id >= g_nsample || !g_sample[id].data) return -1;
-    lock();
+    SDL_AtomicLock(&g_voice_lock);
     int slot = -1;
     for (int v = 0; v < VOICES; v++)
         if (!g_voice[v].s) { slot = v; break; }
@@ -369,32 +390,32 @@ int snd_play(int id)
         g_serial += VOICES;
         handle = g_serial - (g_serial % VOICES) + slot;
         vo->s = &g_sample[id];
-        vo->pos = 0.0;
-        vo->step = (double)RATE_SAMPLE / RATE_OUT;
+        vo->pos = 0;
+        vo->step = 0x10000;
         vo->loops_left = g_sample[id].loop;
         vo->gain = 1.0f;
         vo->pan = 0.0f;
         vo->serial = handle;
     }
-    unlock();
+    SDL_AtomicUnlock(&g_voice_lock);
     return handle;
 }
 
 /* 0x1f870: returns -1, the "no voice" handle, like the game's */
 int snd_stop(int handle)
 {
-    lock();
+    SDL_AtomicLock(&g_voice_lock);
     voice *vo = voice_of(handle);
     if (vo) vo->s = NULL;
-    unlock();
+    SDL_AtomicUnlock(&g_voice_lock);
     return -1;
 }
 
 int snd_playing(int handle)
 {
-    lock();
+    SDL_AtomicLock(&g_voice_lock);
     int on = voice_of(handle) != NULL;
-    unlock();
+    SDL_AtomicUnlock(&g_voice_lock);
     return on;
 }
 
@@ -412,19 +433,19 @@ int snd_playing(int handle)
 void snd_pitch(int handle, int pitch)
 {
     if (pitch < 1) pitch = 1;
-    lock();
+    SDL_AtomicLock(&g_voice_lock);
     voice *vo = voice_of(handle);
-    if (vo) vo->step = (double)pitch / 65536.0 * RATE_SAMPLE / RATE_OUT;
-    unlock();
+    if (vo) vo->step = pitch;
+    SDL_AtomicUnlock(&g_voice_lock);
 }
 
 /* the voice's own loudness, 0..1 (the game sets 0..32767 through HMI) */
 void snd_volume(int handle, float gain)
 {
-    lock();
+    SDL_AtomicLock(&g_voice_lock);
     voice *vo = voice_of(handle);
     if (vo) vo->gain = gain < 0.0f ? 0.0f : gain > 1.0f ? 1.0f : gain;
-    unlock();
+    SDL_AtomicUnlock(&g_voice_lock);
 }
 
 /* the music: MUSIC<number>.HMP from `dir`, round and round; 0 stops it */
@@ -446,10 +467,10 @@ int snd_music(const char *dir, int number)
 /* 0xc6670: where the voice sits between the speakers, -1 left .. +1 right */
 void snd_pan(int handle, float pan)
 {
-    lock();
+    SDL_AtomicLock(&g_voice_lock);
     voice *vo = voice_of(handle);
     if (vo) vo->pan = pan < -1.0f ? -1.0f : pan > 1.0f ? 1.0f : pan;
-    unlock();
+    SDL_AtomicUnlock(&g_voice_lock);
 }
 
 /* load every row of a SOUND_FX list; returns the number of its first sample */
@@ -479,23 +500,24 @@ int snd_add_list(const char *list_file)
 void snd_swap(int handle, int id)
 {
     if (id < 0 || id >= g_nsample || !g_sample[id].data) return;
-    lock();
+    SDL_AtomicLock(&g_voice_lock);
     voice *vo = voice_of(handle);
     if (vo && vo->s != &g_sample[id]) {
         vo->s = &g_sample[id];
-        vo->pos = 0.0;
+        vo->pos = 0;
         vo->loops_left = g_sample[id].loop;
+        vo->was_swapped++;
     }
-    unlock();
+    SDL_AtomicUnlock(&g_voice_lock);
 }
 
 /* 0x1f79c: start it, unless this handle is already playing it */
 int snd_play_once(int id, int handle)
 {
-    lock();
+    SDL_AtomicLock(&g_voice_lock);
     voice *vo = voice_of(handle);
     int same = vo && id >= 0 && id < g_nsample && vo->s == &g_sample[id];
-    unlock();
+    SDL_AtomicUnlock(&g_voice_lock);
     return same ? handle : snd_play(id);
 }
 

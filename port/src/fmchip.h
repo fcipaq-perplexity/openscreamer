@@ -15,6 +15,10 @@ void fmchip_write(int reg, int value);
 /* one output frame at 22050 Hz of what the chip plays, on a 16-bit scale
    (one note at full level swings +-4085) */
 float fmchip_frame(void);
+#ifdef OS_ESP32
+/* ESP32-P4: no write comes for so many frames (the next one included): they may be made in one go */
+void fmchip_ahead(int frames);
+#endif
 /* for a chip that is not in software (MISTER): where in the block of audio
    being made the next writes belong, in 44.1 kHz frames, and how loud the chip
    is to be, 1 = as it comes.  Nothing to the software chip. */

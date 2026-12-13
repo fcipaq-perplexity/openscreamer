@@ -1,0 +1,18 @@
+menu "ESP32-P4 Function EV Board"
+
+    config P4EVB_ROTATION_CW
+        int "Turn the picture clockwise in the frame buffer (0, 90, 180, 270)"
+        default 0
+        help
+            The panel is upright; another value than 0 is for trying out here what
+            the Pico Held's turned panel needs (the picture lies on its side).
+
+    config P4EVB_SILENT_SOUND
+        bool "Mix the sound without playing it"
+        default n
+        help
+            The codec is not wired up: normally the game runs without sound here.
+            With this it makes its sound at the right pace and throws it away, so
+            that core 1 has the work it has on the Pico Held.
+
+endmenu
