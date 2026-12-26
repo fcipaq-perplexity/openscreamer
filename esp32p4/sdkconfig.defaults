@@ -41,3 +41,7 @@ CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=n
 CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
 CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
 CONFIG_ESP_COREDUMP_SUMMARY_STACKDUMP_SIZE=1024
+
+# Started by the Pico Held 2 launcher, the app sees the launcher's partition table, which has no MD5
+# entry: with the check on, the app finds no partitions at all (no NVS, so no hardware revision).
+# CONFIG_PARTITION_TABLE_MD5 is not set

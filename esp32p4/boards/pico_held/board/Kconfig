@@ -1,17 +1,31 @@
 menu "Pico Held 2 board"
 
-    choice PICO_HELD_REV
-        prompt "PCB revision"
-        default PICO_HELD_REV_1_4
+    choice PICOHELD_DEFAULT_HW_CHOICE
+        prompt "Hardware when NVS has no entry"
+        default PICOHELD_DEFAULT_HW_V1_4
         help
-            The revisions differ only in the Start/Select wiring
-            (snes9x hwcfg.h HW_CONFIG 2 = rev 1.3, HW_CONFIG 3 = rev 1.4).
+            The launcher stores the hardware in NVS (namespace "system", key "hw_config") and
+            apps use that. This setting is used when there is no entry: keep the Pico Held 2 v1.4
+            for apps. The launcher is built with the hardware it runs on: it writes this value to
+            NVS on every start (when it differs), and its bootloader keeps the power pin of this
+            hardware switched on.
 
-        config PICO_HELD_REV_1_3
-            bool "1.3 (Start GPIO 35 active low, Select GPIO 45 active high)"
-        config PICO_HELD_REV_1_4
-            bool "1.4 (Start GPIO 49 analog, Select GPIO 35 active low)"
+        config PICOHELD_DEFAULT_HW_DEVBOARD
+            bool "ESP32-P4-Function-EV-Board"
+        config PICOHELD_DEFAULT_HW_V1_2
+            bool "Pico Held 2 v1.2"
+        config PICOHELD_DEFAULT_HW_V1_3
+            bool "Pico Held 2 v1.3"
+        config PICOHELD_DEFAULT_HW_V1_4
+            bool "Pico Held 2 v1.4"
     endchoice
+
+    config PICOHELD_DEFAULT_HW
+        int
+        default 0 if PICOHELD_DEFAULT_HW_DEVBOARD
+        default 1 if PICOHELD_DEFAULT_HW_V1_2
+        default 2 if PICOHELD_DEFAULT_HW_V1_3
+        default 3
 
     config PICO_HELD_ROTATION_CW
         int "Display rotation (degrees clockwise: 0, 90, 180, 270)"

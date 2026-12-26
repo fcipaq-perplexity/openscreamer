@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.16)
 # OpenScreamer for the ESP32-P4 (port/src built over an SDL2 stand-in).
 #
 # Target board, implemented by the "board" component in boards/<name>/board:
-#   pico_held  Pico Held 2 rev 1.3 / 1.4 (720x720 DSI, buttons + stick, USB CDC console) - default
+#   pico_held  Pico Held 2 v1.2 / 1.3 / 1.4, chosen at runtime (720x720 DSI, buttons + stick, USB CDC console) - default
 #   p4evb      ESP32-P4 Function EV Board with the 7" 1024x600 panel, USB keyboard
 # Use a separate build directory per board, e.g.
 #   idf.py -B build_p4evb -DOS_BOARD=p4evb build

@@ -1,4 +1,4 @@
-/* Pico Held 2 (PCB rev 1.3/1.4): power latch, amplifier, console, power off. */
+/* Pico Held 2 (v1.2 / v1.3 / v1.4, pico_hw.h): power latch, amplifier, console, power off. */
 #include "board.h"
 #include "board_priv.h"
 #include "pins.h"
@@ -9,14 +9,16 @@
 
 static const char *TAG = "board";
 
-#if CONFIG_PICO_HELD_REV_1_3
-const char *board_name(void) { return "Pico Held 2 rev 1.3"; }
-#else
-const char *board_name(void) { return "Pico Held 2 rev 1.4"; }
-#endif
+const char *board_name(void) { return pico_hw()->name; }
 
 esp_err_t board_init(void)
 {
+    /* The revision: the launcher's NVS entry, else the build's default (reads NVS once). */
+    if (pico_hw()->lcd == PICO_LCD_NONE) {
+        ESP_LOGE(TAG, "%s: this build is for the Pico Held 2", board_name());
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+
     /* Hold the power latch first: on battery the device switches itself off
      * again once the power button is released unless PWR_EN is high. */
     /* No gpio_reset_pin(): after a software reset (e.g. panic) the pad is still

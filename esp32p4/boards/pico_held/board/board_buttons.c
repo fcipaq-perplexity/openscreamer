@@ -27,27 +27,25 @@ static const char *TAG = "buttons";
 #define POLL_MS 5
 
 typedef struct {
-    gpio_num_t pin;
-    bool active_high; /* pull-down, pressed = high; otherwise pull-up, pressed = low */
-    bool analog;      /* read through the ADC: pressed when above BTN_ANALOG_THRESHOLD */
+    int idx;          /* PICO_BTN_*: pin and polarity in pico_hw()->buttons */
     uint32_t bit;     /* BOARD_PAD_* */
     const char *name;
 } button_t;
 
 static const button_t s_buttons[] = {
-    {PIN_BTN_UP, false, false, BOARD_PAD_UP, "Up"},
-    {PIN_BTN_DOWN, false, false, BOARD_PAD_DOWN, "Down"},
-    {PIN_BTN_LEFT, false, false, BOARD_PAD_LEFT, "Left"},
-    {PIN_BTN_RIGHT, false, false, BOARD_PAD_RIGHT, "Right"},
-    {PIN_BTN_A, false, false, BOARD_PAD_A, "A"},
-    {PIN_BTN_B, false, false, BOARD_PAD_B, "B"},
-    {PIN_BTN_X, false, false, BOARD_PAD_X, "X"},
-    {PIN_BTN_Y, false, false, BOARD_PAD_Y, "Y"},
-    {PIN_BTN_L, false, false, BOARD_PAD_L, "L"},
-    {PIN_BTN_R, false, false, BOARD_PAD_R, "R"},
-    {PIN_BTN_SELECT, BTN_SELECT_ACTIVE_HIGH, false, BOARD_PAD_SELECT, "Select"},
-    {PIN_BTN_START, BTN_START_ACTIVE_HIGH, BTN_START_ANALOG, BOARD_PAD_START, "Start"},
-    {PIN_BTN_SW, false, false, BOARD_PAD_STICK, "Stick"},
+    {PICO_BTN_UP, BOARD_PAD_UP, "Up"},
+    {PICO_BTN_DOWN, BOARD_PAD_DOWN, "Down"},
+    {PICO_BTN_LEFT, BOARD_PAD_LEFT, "Left"},
+    {PICO_BTN_RIGHT, BOARD_PAD_RIGHT, "Right"},
+    {PICO_BTN_A, BOARD_PAD_A, "A"},
+    {PICO_BTN_B, BOARD_PAD_B, "B"},
+    {PICO_BTN_X, BOARD_PAD_X, "X"},
+    {PICO_BTN_Y, BOARD_PAD_Y, "Y"},
+    {PICO_BTN_L, BOARD_PAD_L, "L"},
+    {PICO_BTN_R, BOARD_PAD_R, "R"},
+    {PICO_BTN_SELECT, BOARD_PAD_SELECT, "Select"},
+    {PICO_BTN_START, BOARD_PAD_START, "Start"},
+    {PICO_BTN_SW, BOARD_PAD_STICK, "Stick"},
 };
 #define NUM_BUTTONS (sizeof(s_buttons) / sizeof(s_buttons[0]))
 #define SW_INDEX (NUM_BUTTONS - 1) /* stick click: last entry */
@@ -71,10 +69,13 @@ static adc_pin_t s_btn_adc[NUM_BUTTONS];
 
 static bool read_button(size_t i)
 {
-    const button_t *b = &s_buttons[i];
+    const pico_button_t *b = &pico_hw()->buttons[s_buttons[i].idx];
+    if (b->pin == GPIO_NUM_NC) {
+        return false;
+    }
     if (b->analog) {
         int raw = board_adc_read(&s_btn_adc[i], BTN_ADC_SAMPLES, BTN_ADC_SETTLE_US);
-        return raw > BTN_ANALOG_THRESHOLD;
+        return raw > b->threshold;
     }
     int level = gpio_get_level(b->pin);
     return b->active_high ? level != 0 : level == 0;
@@ -211,7 +212,7 @@ static void buttons_task(void *arg)
                 state[i] = raw;
                 LOG_INPUT("%s %s", s_buttons[i].name, raw ? "down" : "up");
                 /* Stick click + L / R: brightness. */
-                bool is_l = s_buttons[i].pin == PIN_BTN_L, is_r = s_buttons[i].pin == PIN_BTN_R;
+                bool is_l = s_buttons[i].idx == PICO_BTN_L, is_r = s_buttons[i].idx == PICO_BTN_R;
                 if ((is_l || is_r) && raw && state[SW_INDEX]) {
                     board_brightness_step(is_r ? 1 : -1);
                     swallowed[i] = true;
@@ -258,13 +259,16 @@ esp_err_t board_input_start(board_key_cb_t cb, void *ctx)
     (void)cb; /* the handheld reports a controller, not keys */
     (void)ctx;
     for (size_t i = 0; i < NUM_BUTTONS; i++) {
-        const button_t *b = &s_buttons[i];
+        const pico_button_t *b = &pico_hw()->buttons[s_buttons[i].idx];
+        if (b->pin == GPIO_NUM_NC) {
+            continue;
+        }
         if (!b->analog) {
             gpio_reset_pin(b->pin);
             gpio_set_direction(b->pin, GPIO_MODE_INPUT);
             gpio_set_pull_mode(b->pin, b->active_high ? GPIO_PULLDOWN_ONLY : GPIO_PULLUP_ONLY);
         } else {
-            ESP_RETURN_ON_ERROR(board_adc_setup(b->pin, ADC_ATTEN_DB_12, &s_btn_adc[i]), TAG, "%s", b->name);
+            ESP_RETURN_ON_ERROR(board_adc_setup(b->pin, ADC_ATTEN_DB_12, &s_btn_adc[i]), TAG, "%s", s_buttons[i].name);
         }
     }
     /* Report the initial state: a button that reads pressed at boot is suspect. */
@@ -273,7 +277,7 @@ esp_err_t board_input_start(board_key_cb_t cb, void *ctx)
             ESP_LOGW(TAG, "%s reads pressed at start", s_buttons[i].name);
         }
     }
-    ESP_RETURN_ON_FALSE(s_buttons[SW_INDEX].pin == PIN_BTN_SW, ESP_ERR_INVALID_STATE, TAG, "button table");
+    ESP_RETURN_ON_FALSE(s_buttons[SW_INDEX].idx == PICO_BTN_SW, ESP_ERR_INVALID_STATE, TAG, "button table");
     if (stick_init() != ESP_OK) {
         ESP_LOGE(TAG, "analog stick not available");
     }

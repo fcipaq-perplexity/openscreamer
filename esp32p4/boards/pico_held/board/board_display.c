@@ -1,7 +1,8 @@
 /*
- * Pico Held 2 display: HD395003C30 720x720 MIPI-DSI panel, 2 lanes @ 600 Mbps.
- * Init sequence and timing from snes9x_esp32 components/lcd/lcd_hd395003c30.h,
- * driven through the stock esp_lcd DSI/DPI driver.
+ * Pico Held 2 display, 720x720 MIPI-DSI, 2 lanes, driven through the stock esp_lcd DSI/DPI driver:
+ * - v1.3 / v1.4: HD395003C30 @ 600 Mbps (snes9x_esp32 components/lcd/lcd_hd395003c30.h);
+ * - v1.2: prototype panel (model unknown) @ 750 Mbps (launcher components/lcd/lcd_prototype.h).
+ * Both refresh at the same rate: the same pixel clock and the same total of 1006 x 764.
  */
 #include "board.h"
 #include "board_priv.h"
@@ -27,7 +28,6 @@ static const char *TAG = "display";
 #define LCD_H_RES 720
 #define LCD_V_RES 720
 #define DSI_LANES 2
-#define DSI_LANE_MBPS 600
 #define DSI_PHY_LDO_CHAN 3
 #define DSI_PHY_LDO_MV 2500
 
@@ -45,7 +45,7 @@ typedef struct {
 #define CMD0(c, d_ms) {c, NULL, 0, d_ms}
 
 /* Vendor init sequence (lcd_hd395003c30.h vendor_specific_init_default). */
-static const init_cmd_t s_init[] = {
+static const init_cmd_t s_init_hd395003c30[] = {
     CMD(0xB9, 0, 0xF1, 0x12, 0x87),
     CMD(0xB2, 0, 0xB4, 0x03, 0x70),
     CMD(0xB3, 0, 0x10, 0x10, 0x28, 0x28, 0x03, 0xFF, 0x00, 0x00, 0x00, 0x00),
@@ -82,6 +82,64 @@ static const init_cmd_t s_init[] = {
     CMD0(0x11, 250), /* sleep out */
     CMD0(0x29, 50),  /* display on */
 };
+
+/* Vendor init sequence (lcd_prototype.h vendor_specific_init_default): sleep out first, as in
+ * Linux' st7703 driver. */
+static const init_cmd_t s_init_prototype[] = {
+    CMD0(0x11, 250),
+    CMD(0xB9, 0, 0xF1, 0x12, 0x83),
+    CMD(0xBA, 0, 0x31, 0x81, 0x05, 0xF9, 0x0E, 0x0E, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x44, 0x25,
+        0x00, 0x90, 0x0A, 0x00, 0x00, 0x01, 0x4F, 0x01, 0x00, 0x00, 0x37),
+    CMD(0xB8, 0, 0x25, 0x22, 0xF0, 0x63),
+    CMD(0xBF, 0, 0x02, 0x11, 0x00),
+    CMD(0xB3, 0, 0x10, 0x10, 0x28, 0x28, 0x03, 0xFF, 0x00, 0x00, 0x00, 0x00),
+    CMD(0xC0, 0, 0x73, 0x73, 0x50, 0x50, 0x00, 0x00, 0x12, 0x70, 0x00),
+    CMD(0xBC, 0, 0x46),
+    CMD(0xCC, 0, 0x0B),
+    CMD(0xB4, 0, 0x80),
+    CMD(0xB2, 0, 0x3C, 0x12, 0x30),
+    CMD(0xE3, 0, 0x07, 0x07, 0x0B, 0x0B, 0x03, 0x0B, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x00, 0xC0, 0x10),
+    CMD(0xC1, 0, 0x36, 0x00, 0x32, 0x32, 0x77, 0xF1, 0xCC, 0xCC, 0x77, 0x77, 0x33, 0x33),
+    CMD(0xB5, 0, 0x0A, 0x0A),
+    CMD(0xB6, 0, 0x88, 0x88),
+    CMD(0xE9, 0, 0xC8, 0x10, 0x0A, 0x10, 0x0F, 0xA1, 0x80, 0x12, 0x31, 0x23, 0x47, 0x86, 0xA1, 0x80, 0x47, 0x08,
+        0x00, 0x00, 0x0D, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0D, 0x00, 0x00, 0x00, 0x48, 0x02, 0x8B, 0xAF,
+        0x46, 0x02, 0x88, 0x88, 0x88, 0x88, 0x88, 0x48, 0x13, 0x8B, 0xAF, 0x57, 0x13, 0x88, 0x88, 0x88,
+        0x88, 0x88, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00),
+    CMD(0xEA, 0, 0x96, 0x12, 0x01, 0x01, 0x01, 0x78, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x4F, 0x31, 0x8B, 0xA8,
+        0x31, 0x75, 0x88, 0x88, 0x88, 0x88, 0x88, 0x4F, 0x20, 0x8B, 0xA8, 0x20, 0x64, 0x88, 0x88, 0x88,
+        0x88, 0x88, 0x23, 0x00, 0x00, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0xA1, 0x80, 0x00, 0x00, 0x00, 0x00),
+    CMD(0xE0, 10, 0x00, 0x0A, 0x0F, 0x29, 0x3B, 0x3F, 0x42, 0x39, 0x06, 0x0D, 0x10, 0x13, 0x15, 0x14, 0x15, 0x10,
+        0x17, 0x00, 0x0A, 0x0F, 0x29, 0x3B, 0x3F, 0x42, 0x39, 0x06, 0x0D, 0x10, 0x13, 0x15, 0x14, 0x15,
+        0x10, 0x17),
+    CMD0(0x11, 120),
+    CMD0(0x29, 20),
+};
+
+typedef struct {
+    const char *name;
+    const init_cmd_t *init;
+    size_t init_count;
+    uint32_t lane_mbps;
+    esp_lcd_video_timing_t timing;
+} panel_t;
+
+#define PANEL_TIMING(hpw, hbp, hfp, vpw, vbp, vfp) \
+    { .h_size = LCD_H_RES, .v_size = LCD_V_RES, \
+      .hsync_pulse_width = (hpw), .hsync_back_porch = (hbp), .hsync_front_porch = (hfp), \
+      .vsync_pulse_width = (vpw), .vsync_back_porch = (vbp), .vsync_front_porch = (vfp) }
+
+static const panel_t s_hd395003c30 = {
+    "HD395003C30", s_init_hd395003c30, sizeof(s_init_hd395003c30) / sizeof(s_init_hd395003c30[0]), 600,
+    PANEL_TIMING(60, 120, 106, 4, 20, 20),
+};
+static const panel_t s_prototype = {
+    "prototype panel", s_init_prototype, sizeof(s_init_prototype) / sizeof(s_init_prototype[0]), 750,
+    /* longer front porches than the panel needs: the same 1006 x 764 as the HD395003C30 */
+    PANEL_TIMING(20, 80, 186, 4, 12, 28),
+};
+_Static_assert(60 + 120 + 106 == 20 + 80 + 186 && 4 + 20 + 20 == 4 + 12 + 28, "same refresh rate");
 
 /* Hardware reset. RST has an external pull-up to the 1.8 V IOVCC: never drive it
  * high, release it as a floating input instead. */
@@ -131,6 +189,9 @@ esp_err_t board_backlight_set(uint8_t duty)
 esp_err_t board_display_init(board_display_t *out)
 {
     ESP_RETURN_ON_FALSE(out, ESP_ERR_INVALID_ARG, TAG, "out");
+    const panel_t *p = pico_hw()->lcd == PICO_LCD_PROTOTYPE   ? &s_prototype
+                     : pico_hw()->lcd == PICO_LCD_HD395003C30 ? &s_hd395003c30 : NULL;
+    ESP_RETURN_ON_FALSE(p, ESP_ERR_NOT_SUPPORTED, TAG, "no display driver for %s", pico_hw()->name);
     ESP_RETURN_ON_ERROR(backlight_init(), TAG, "backlight");
 
     /* DSI PHY supply: takes the PHY from "no power" to "shutdown" */
@@ -143,7 +204,7 @@ esp_err_t board_display_init(board_display_t *out)
         .bus_id = 0,
         .num_data_lanes = DSI_LANES,
         .phy_clk_src = MIPI_DSI_PHY_CLK_SRC_DEFAULT, /* as snes9x */
-        .lane_bit_rate_mbps = DSI_LANE_MBPS,
+        .lane_bit_rate_mbps = p->lane_mbps,
     };
     ESP_RETURN_ON_ERROR(esp_lcd_new_dsi_bus(&bus_cfg, &bus), TAG, "DSI bus");
 
@@ -158,26 +219,17 @@ esp_err_t board_display_init(board_display_t *out)
         .dpi_clock_freq_mhz = CONFIG_PICO_HELD_DPI_CLOCK_MHZ,
         .in_color_format = LCD_COLOR_FMT_RGB565,
         .num_fbs = 2, /* page flipping in fb_present */
-        .video_timing = {
-            .h_size = LCD_H_RES,
-            .v_size = LCD_V_RES,
-            .hsync_pulse_width = 60,
-            .hsync_back_porch = 120,
-            .hsync_front_porch = 106,
-            .vsync_pulse_width = 4,
-            .vsync_back_porch = 20,
-            .vsync_front_porch = 20,
-        },
+        .video_timing = p->timing,
     };
     esp_lcd_panel_handle_t panel;
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_dpi(bus, &dpi, &panel), TAG, "DPI panel");
 
     panel_reset();
-    for (size_t i = 0; i < sizeof(s_init) / sizeof(s_init[0]); i++) {
-        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, s_init[i].cmd, s_init[i].data, s_init[i].len), TAG,
-                            "init command 0x%02x", s_init[i].cmd);
-        if (s_init[i].delay_ms) {
-            vTaskDelay(pdMS_TO_TICKS(s_init[i].delay_ms));
+    for (size_t i = 0; i < p->init_count; i++) {
+        const init_cmd_t *c = &p->init[i];
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(io, c->cmd, c->data, c->len), TAG, "init command 0x%02x", c->cmd);
+        if (c->delay_ms) {
+            vTaskDelay(pdMS_TO_TICKS(c->delay_ms));
         }
     }
     /* Starts the DPI stream (frame buffers are cleared by the driver). */
@@ -199,7 +251,7 @@ esp_err_t board_display_init(board_display_t *out)
     out->width = LCD_H_RES;
     out->height = LCD_V_RES;
     out->rotation_cw = CONFIG_PICO_HELD_ROTATION_CW;
-    ESP_LOGI(TAG, "HD395003C30 %ux%u ready, image rotated %u deg CW", LCD_H_RES, LCD_V_RES,
+    ESP_LOGI(TAG, "%s %ux%u ready, image rotated %u deg CW", p->name, LCD_H_RES, LCD_V_RES,
              (unsigned)out->rotation_cw);
     return ESP_OK;
 }

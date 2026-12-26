@@ -38,7 +38,7 @@ dependencies:
   idf:
     source:
       type: idf
-    version: 6.0.1
+    version: 6.0.3
 direct_dependencies:
 - espressif/esp_tinyusb
 manifest_hash: a817c8ce46fa1942001b30b6bcdbc66145743feb6dc20f82bbe7a2112e160d26
